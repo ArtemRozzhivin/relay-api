@@ -149,6 +149,17 @@ as on a small VPS, in a Docker project of its own with its own database
 ([§15.3](docs/TECH_SPEC.md#153-phase-10--written-2026-11-26)).
 
 ```bash
+load/run.sh sustained    # 50 submits a second for 10 minutes
+load/run.sh burst        # 2 000 at once
+load/run.sh kill         # sustained, with a worker killed at minute 5
+load/run.sh starvation   # slow jobs, then fast ones behind them
+```
+
+Each run starts a fresh box, seeds 100 accounts with API keys, runs the scenario with k6, waits for
+every job to finish and checks the targets; it exits non-zero when one is missed. The numbers land
+in `load/results/`. To use the box by hand:
+
+```bash
 docker compose -f load/compose.yml up -d --build --wait   # build the image, migrate, start
 docker compose -f load/compose.yml run --rm seed          # 100 accounts with API keys
 docker compose -f load/compose.yml down -v                # throw it all away

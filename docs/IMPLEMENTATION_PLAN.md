@@ -517,7 +517,9 @@ Each step is motivated by the failure of the one before it.
 - [x] **10.2a · The box** (§15.3) — the API, two workers and Redis on two pinned cores and 4 GB,
   Postgres apart, from 11.1's Dockerfile, built here so what is measured is what ships; 100
   accounts seeded with API keys.
-- [ ] **10.2b · k6 scenarios** — sustained submit, burst, and a mixed job-type profile, on the box.
+- [x] **10.2b · k6 scenarios** — sustained submit, burst, and a mixed job-type profile, on the box.
+  `load/run.sh <scenario>` runs one on a fresh box; k6 and `load/collect.mjs` check the targets.
+  Tried at reduced load only.
   ```
   _Different shapes expose different bottlenecks._
   ```
@@ -574,7 +576,9 @@ Each step is motivated by the failure of the one before it.
   ```
   _A reverse proxy without the certificate ceremony._
   ```
-- [ ] **11.4 · API + worker via compose** on the box; managed Postgres; restart policies.
+- [ ] **11.4 · API + worker via compose** on the box; managed Postgres; restart policies. Redis
+  runs on the box too, beside them, as M10's load test assumed: it holds no work Postgres does not
+  (a lost queue entry is dead-lettered by the sweep and re-driven), so it needs no managed backups.
   ```
   _Self-hosting the app keeps ops in scope; a managed DB owns durability and backups._
   ```

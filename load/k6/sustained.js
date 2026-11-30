@@ -1,0 +1,52 @@
+// Sustained (TECH_SPEC §15.3): 50 submits a second for 10 minutes, the mixed
+// profile, spread over every account. Also the load of the kill scenario
+// (A9), where load/run.sh kills a worker in the middle of it.
+import exec from 'k6/execution';
+import {
+  depthScenario,
+  mixed,
+  sampleDepth,
+  submit,
+  summaryTrendStats,
+} from './lib.js';
+
+// Overridable for a short trial of the tooling; the targets are for these
+// defaults.
+const RATE = Number(__ENV.RATE || 50);
+const DURATION = __ENV.DURATION || '10m';
+
+export const options = {
+  scenarios: {
+    submits: {
+      executor: 'constant-arrival-rate',
+      rate: RATE,
+      timeUnit: '1s',
+      duration: DURATION,
+      preAllocatedVUs: 50,
+      maxVUs: 200,
+      exec: 'submits',
+    },
+    depth: depthScenario(DURATION),
+  },
+  // The targets k6 can see. A missed one fails the run.
+  thresholds: {
+    'http_req_duration{name:submit}': ['p(95)<=100', 'p(99)<=250'],
+    submits_failed: ['rate==0'],
+    queue_waiting: ['max<=200'],
+    // A submit k6 could not start in time: the load was lighter than claimed.
+    dropped_iterations: ['count==0'],
+  },
+  summaryTrendStats,
+};
+
+// Accounts in turn: at 50 a second over 100 of them, each sends one every two
+// seconds, half its rate limit.
+export function submits() {
+  const n = exec.scenario.iterationInTest;
+
+  submit(n, mixed(n));
+}
+
+export function depth() {
+  sampleDepth();
+}

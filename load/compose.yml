@@ -127,6 +127,21 @@ services:
       postgres:
         condition: service_healthy
 
+  # After a run: waits for the drain and checks the targets only the database
+  # can answer (load/collect.mjs).
+  collect:
+    image: relay-api:load
+    profiles: [tools]
+    command: ['node', 'load/collect.mjs']
+    working_dir: /app
+    environment:
+      DATABASE_URL: postgresql://relay:relay@postgres:5432/relay
+    volumes:
+      - .:/app/load
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   k6:
     image: grafana/k6:2.4.0
     profiles: [tools]

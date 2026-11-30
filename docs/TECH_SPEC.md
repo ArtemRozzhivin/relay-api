@@ -2529,6 +2529,13 @@ from `Job`, each job's wait and run time and when the last one finished; the `Si
 and each container's CPU and memory from `docker stats`. Each run's numbers are kept in the repo
 with the commit they ran against.
 
+"Waiting" is `relay-jobs`' committed jobs not yet running: those still in the outbox and those
+`waiting`, `prioritized` or `delayed` in the queue. k6 checks the targets it can see — latency,
+failed submits, the depth, and that it kept the rate — and fails the run on a miss. The rest are
+in the database, so the collector waits until no job is `QUEUED` or `RUNNING` and checks them
+there: A2 against k6's count of accepted submits, A3, jobs run once, the drain, keeping up over
+each whole minute, `CHARGE`'s wait. A run that misses either kind exits non-zero.
+
 #### The files
 
 - **`Dockerfile`**: one image, started as the API or the worker. Its `migrate` target carries the
@@ -2541,6 +2548,15 @@ with the commit they ran against.
 - **`load/seed.mjs`**: the 100 accounts, written straight into the database with keys minted by
   the app's own build, since sign-up allows 5 an hour from one address. The keys go to
   `load/results/`, which git ignores.
+- **`load/k6/`**: `sustained.js` (also the kill scenario's load), `burst.js`, `starvation.js`, and
+  `lib.js` with the submit, the job mix and the depth sample. Each run's idempotency keys start
+  with its own id. _Built in 10.2b._
+- **`load/run.sh <scenario>`**: a fresh box (`down -v`, up, seed), `docker stats` every 5 s, the
+  scenario, then the collector; for `kill`, worker-1 is `SIGKILL`ed at 5 minutes and started again
+  30 s later with `docker start`, which, unlike compose, does not run the migrations again.
+  Results go to `load/results/<time>-<scenario>/`.
+- **`load/collect.mjs`**: the database's targets, and each container's CPU and memory, into
+  `summary.json`.
 
 ---
 
@@ -2969,6 +2985,7 @@ A spec line that survives contact with code should be **edited, not defended**.
 | 2026-10-28 | §9.2 — `job.updated` carries `progress`, and progress emits are throttled to one per job per 500 ms with the last one always sent. The window governs the database write too: one clock, one staleness window, and it also bounds the write amplification a client could ask for with `steps: 100`. A12b registered for both halves. |
 | 2026-10-28 | §5, §6.2, §9.2, D22 — `CANCELLED` and `cancelRequested` added, with `POST /jobs/:id/cancel`. The API may finish only a `QUEUED` job; a `RUNNING` one is finished by the worker when its handler stops at a boundary. The worker checks the flag before claiming, so a cancel never strands a job and a retry never re-runs a cancelled handler. A cancel of a job that already succeeded or was dead-lettered is `409 JOB_ALREADY_FINISHED`; only an already-cancelled job answers `202`. §4.3's `progress` row corrected to `<=`. |
 | 2026-10-28 | §6.2, §14, D11 — **decided**: `POST /jobs/retry` re-drives dead letters by type, error code and dead-letter window, one bounded batch per call, writing outbox rows in the same transaction so the relay publishes them. A5c registered. The dead-letter error codes are one list the worker's writes are checked against at compile time. |
+| 2026-11-30 | §15.3 — the scenarios built, 10.2b: k6 scripts for sustained, burst and starvation (the kill scenario reuses sustained), `load/run.sh` to run one on a fresh box, and `load/collect.mjs` for the targets in the database. What "waiting" counts and which side checks which target are written down. Tried at reduced load only; the full runs follow. |
 | 2026-11-26 | §13.1, §13.4, §15.3 — the box built, 10.2a: a `Dockerfile` (one image for the API and the worker, a `migrate` target for the release step, run as `node`, no `.env` inside), `load/compose.yml` (the API, two workers and Redis pinned to two cores and 4 GB; Postgres on four others; its own database), and `load/seed.mjs` (100 accounts with keys from the app's own minting). |
 | 2026-11-26 | §15, §15.3 — phase 10 written, 10.1: the box the load runs on (the API, two workers and Redis on two pinned cores and 4 GB, Postgres apart, as the managed one will be), the load (100 seeded accounts under the real rate limits, `MOCK` and `CHARGE` jobs), four scenarios (sustained, burst, kill for A9, starvation for D6a) and their numeric targets, fixed before any run. Phase 11's Dockerfile is built in phase 10, and phase 11 repeats A18 on the real host. |
 | 2026-11-26 | §6.3d, D33 — the real model, asked for real (PJ, J.2). `npm run test:live` also runs a pipeline of 24 products through the API and a worker told to use Claude, and checks each category and each batch's recorded cost. D33's assumed tokens are replaced by measured ones: a batch of 20 on Sonnet 5.5 took 1 515 in and 981 out, $0.0128, in 6.5 s, so a full store costs about $3.20. |
