@@ -142,6 +142,20 @@ worker, so it needs the stack running, as the assertions do. It costs about two 
 CI runs all three on every pull request. They always use the fake model, whatever `.env` says.
 `npm run test:live` is the one that calls the real one, and only by hand.
 
+## Load tests
+
+The load tests run against _the box_: the API, two workers and Redis pinned to two cores and 4 GB,
+as on a small VPS, in a Docker project of its own with its own database
+([§15.3](docs/TECH_SPEC.md#153-phase-10--written-2026-11-26)).
+
+```bash
+docker compose -f load/compose.yml up -d --build --wait   # build the image, migrate, start
+docker compose -f load/compose.yml run --rm seed          # 100 accounts with API keys
+docker compose -f load/compose.yml down -v                # throw it all away
+```
+
+The box's API answers on port 3100 and its Postgres on 5433.
+
 ## Documentation
 
 - [`docs/TECH_SPEC.md`](docs/TECH_SPEC.md): what the system does and why: the data model, the

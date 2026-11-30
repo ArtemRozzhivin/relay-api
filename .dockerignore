@@ -1,0 +1,14 @@
+# The build installs and generates its own; a host's copies are for another
+# platform, and .env holds the developer's secrets.
+node_modules
+dist
+src/generated
+coverage
+*.tsbuildinfo
+.env
+.env.*
+.git
+.github
+.claude
+docs
+load/results

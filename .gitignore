@@ -27,3 +27,6 @@ npm-debug.log*
 .idea/
 .vscode/*
 !.vscode/extensions.json
+
+# load-test runs: seeded keys and raw numbers (the box is thrown away)
+load/results/

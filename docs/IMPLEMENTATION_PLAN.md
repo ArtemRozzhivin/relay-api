@@ -514,9 +514,10 @@ Each step is motivated by the failure of the one before it.
   ```
   _A target chosen after seeing the result is not a target._
   ```
-- [ ] **10.2 · k6 scenarios** — sustained submit, burst, and a mixed job-type profile, on the box
-  (§15.3): the API, two workers and Redis on two pinned cores and 4 GB, from 11.1's Dockerfile,
-  built here so what is measured is what ships.
+- [x] **10.2a · The box** (§15.3) — the API, two workers and Redis on two pinned cores and 4 GB,
+  Postgres apart, from 11.1's Dockerfile, built here so what is measured is what ships; 100
+  accounts seeded with API keys.
+- [ ] **10.2b · k6 scenarios** — sustained submit, burst, and a mixed job-type profile, on the box.
   ```
   _Different shapes expose different bottlenecks._
   ```
@@ -561,7 +562,7 @@ Each step is motivated by the failure of the one before it.
 ### Tasks
 
 - [ ] **11.1 · Multi-stage Dockerfile**, non-root user, config from the environment only.
-  Built in M10 (10.2), for the box the load runs on; here it ships.
+  Built in M10 (10.2a), for the box the load runs on; here it ships.
   ```
   _One image runs in any environment; nothing baked in._
   ```
