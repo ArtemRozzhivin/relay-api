@@ -21,8 +21,12 @@ export const options = {
       rate: RATE,
       timeUnit: '1s',
       duration: DURATION,
-      preAllocatedVUs: 50,
-      maxVUs: 200,
+      // A second's worth ready from the start: a VU added mid-run takes long
+      // enough to set up that submits are dropped meanwhile, which reads as
+      // the box failing when it is k6 (10.5b: 3 dropped at 200 a second,
+      // with 50 ready, while every target on the box held).
+      preAllocatedVUs: Math.max(50, RATE),
+      maxVUs: Math.max(200, RATE * 4),
       exec: 'submits',
     },
     sampler: samplerScenario(DURATION),

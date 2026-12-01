@@ -2629,6 +2629,54 @@ others, because it shows where the excess goes: into the queue, the outbox, or t
 latency. A2, A3 and run once must hold in it too — overload may delay work, never lose it or repeat
 it. Whether Relay should refuse work past some depth is decided from what it shows.
 
+#### The ceiling — results, 2026-12-01, at `a619145`
+
+Two minutes a rate on a fresh box, every run in `load/reports/`. The second sweep's runs from its
+rerun at 200 a second on had k6 ready a second's worth of virtual users rather than 50 (below):
+they record `a619145` with that change to the load generator uncommitted, and nothing else.
+
+| Rate | Slots | Submit p95 / p99 | Waiting, max | API CPU, mean / peak | Postgres CPU, mean | |
+|---|---|---|---|---|---|---|
+| 50, 75, 100 | 10 | ≤ 5.6 / 10.2 ms | 0 | ≤ 24 / 37 % | ≤ 22 % | met |
+| 125 | 10 | 4.9 / 12 ms | 2 377 | 26 / 34 % | 24 % | **missed:** depth, keeping up |
+| 100, 150 | 40 | ≤ 5.1 / 15.8 ms | 0 | ≤ 31 / 40 % | ≤ 29 % | met |
+| 200, first | 40 | 5.4 / 20 ms | 0 | 37 / 48 % | 37 % | **missed:** 3 submits k6 dropped |
+| 200 | 40 | 5.5 / 22 ms | 0 | 38 / 50 % | 41 % | met |
+| 250 | 40 | 8.9 / 43 ms | 1 | 47 / 74 % | 49 % | met |
+| 300 | 40 | 25 / 196 ms | 8 | 60 / 74 % | 67 % | met |
+| 350 | 40 | 40 / 418 ms | 30 | 65 / 91 % | 69 % | **missed:** p99 |
+| 350, pools of 20 | 40 | 38 / 275 ms | 5 | 66 / 99 % | 73 % | **missed:** p99 |
+
+- **As built: 100 a second.** The workers' 10 slots are the limit. At 125 they finished some 105 a
+  second, the queue grew to 2 377 and jobs waited up to 23 s, while submits stayed at 5 ms and
+  every other gauge idled: each worker at 13 % of a core, its pool at most 3 of 10 busy, none
+  waiting. A setting, not the machine.
+- **With 20 slots a worker: 300 a second.** The workers are not the limit: at 350 jobs started
+  within 0.04 s, their pools were at most half busy, each worker used a third of a core. The API
+  is. One Node process runs its JavaScript on one core; at 350 it averaged 65 % of it and peaked
+  at 91 %, and while the median submit stayed at 3 ms the slowest hundredth waited behind the busy
+  loop. Its pool filled when it stalled — 70 queries waited in one sample at 300 — and doubling
+  the pools to 20 at 350 eased the tail, 418 to 275 ms, without meeting the target, the API then
+  peaking at 99 %: the pool shows the stall rather than causing it. Postgres used at most one of
+  its four cores throughout.
+- **The first run at 200** missed on k6, not the box: 3 of 24 001 submits not started on time,
+  every target on the box met. k6 had 50 virtual users ready and needed 54 during one 321 ms
+  response, and a user added mid-run is not ready in time. `sustained.js` now readies one per
+  submit a second; the rerun met everything.
+- **The box at 300:** the API 60 % of a core, each worker 34 %, Redis 12 % — 140 % of its 200 %.
+- **What it means.** `WORKER_CONCURRENCY` stays 5: D10 holds it there for image work, whose
+  renders share these cores, and 10.6 re-measures that on the box. Light jobs on a queue of their
+  own — D6a's split, also 10.6 — could run 20 a worker and carry some 300 a second. Past that the
+  API is the ceiling: more API processes, which need more cores and D13's socket adapter, or less
+  work in each submit.
+
+**Where the excess goes.** With the workers the limit (125 a second, 10 slots), into the queue:
+submits stayed at 5 ms and none failed, jobs waited up to 23 s, and the backlog drained 23 s after
+the last submit. Redis grew by about 2 MB for its 2 377 waiting jobs. With the API the limit (350),
+into the submit's own answer: p99 418 ms, the slowest 1 s, the queue under 30. A2, A3 and run once
+held in every run, 270 006 jobs, and no submit failed. Relay keeps accepting past its ceiling; D34
+defers refusing work until a backlog could matter.
+
 ---
 
 ## 16. Open decisions register
@@ -2666,6 +2714,7 @@ to settle it.
 | D14 | ~~Cursor pagination~~ | A list endpoint where offset pagination measurably hurts | **DECIDED 2026-11-09** — keyset cursors on `/jobs` and `/products`, measured below; `/jobs/dead-letters` since 2026-11-18 |
 | D15 | ~~Job types beyond `MOCK` / `CHARGE`~~ | A real use case | **DECIDED 2026-10-26** — the real-job proposal is that use case: `import.csv`, `image.process`, then PD–PE (below) |
 | D16 | ~~Do replays bypass the rate limiter?~~ | A client retrying with the same key gets `429` for a job already accepted | **DECIDED 2026-11-13** — no: a replay counts like any request, and its retry after `Retry-After` is answered with the accepted job. Below |
+| D34 | Refuse new work while the backlog is deep? | A backlog that could approach what Redis holds — about 1 KB a waiting job, so a few hundred thousand in 512 MB — or callers for whom a long wait is worse than a refusal | **DEFERRED 2026-12-01** — measured in 10.5b: past the ceiling the excess waits in the queue or slows the submit; nothing is lost and no submit fails. §15.3 |
 | D33 | ~~A real language model, and what limits its spend~~ | The demo (PH) would show the fake | **DECIDED 2026-11-26** — Claude, opt-in, built before M10 (PJ). What a public deployment may spend is decided in M11. Below |
 | D32 | ~~Limits on the work an account can put on S3~~ | Registration is public and `POST /uploads` signs without limit | **DECIDED 2026-11-11** — planned now, built in phase 8 (M8.3). **Built 2026-11-16** (§15.2). Below |
 
@@ -3056,6 +3105,7 @@ A spec line that survives contact with code should be **edited, not defended**.
 | 2026-10-28 | §9.2 — `job.updated` carries `progress`, and progress emits are throttled to one per job per 500 ms with the last one always sent. The window governs the database write too: one clock, one staleness window, and it also bounds the write amplification a client could ask for with `steps: 100`. A12b registered for both halves. |
 | 2026-10-28 | §5, §6.2, §9.2, D22 — `CANCELLED` and `cancelRequested` added, with `POST /jobs/:id/cancel`. The API may finish only a `QUEUED` job; a `RUNNING` one is finished by the worker when its handler stops at a boundary. The worker checks the flag before claiming, so a cancel never strands a job and a retry never re-runs a cancelled handler. A cancel of a job that already succeeded or was dead-lettered is `409 JOB_ALREADY_FINISHED`; only an already-cancelled job answers `202`. §4.3's `progress` row corrected to `<=`. |
 | 2026-10-28 | §6.2, §14, D11 — **decided**: `POST /jobs/retry` re-drives dead letters by type, error code and dead-letter window, one bounded batch per call, writing outbox rows in the same transaction so the relay publishes them. A5c registered. The dead-letter error codes are one list the worker's writes are checked against at compile time. |
+| 2026-12-01 | §15.3, §16 — the ceiling, 10.5b, at `a619145`: 100 a second as built, the workers' 10 slots the limit; 300 with 20 slots a worker, where the API's one process is, its p99 past 250 ms at 350 even with pools of 20 — the pool fills when the API stalls, it does not cause it. Past the ceiling the excess waits in the queue or slows the submit; 270 006 jobs, none lost, repeated or refused. `sustained.js` readies a virtual user per submit a second, after k6 itself dropped 3 at 200. D34 (refuse work on a deep backlog) deferred with its trigger. |
 | 2026-12-01 | §11, §12.3, §14, §15.3 — the ceiling's method and tooling, 10.5a, written before its runs: the highest rate at which every sustained target holds for two minutes, in two sweeps (the box as built, then 20 slots a worker), with what happens past it kept as the backpressure record. Each process reports its database pool (`relay_db_pool_connections{state}`, `relay_db_pool_waiting`), sized by `DATABASE_POOL_MAX` (default 10, pg's own), and A27 checks both processes do. `load/ceiling.sh` steps the rate; `load/run.sh` seeds two accounts per submit a second and records each run's settings. |
 | 2026-11-30 | §15.3 — results, 10.3 and 10.4: the four scenarios at full size at `15e94bf`, kept in `load/reports/`. Every target met but D6a: `CHARGE` waited p95 92.9 s behind the slow jobs, so 10.6 splits the queue. A9 passes, and across 62 402 jobs on two workers none was claimed twice. At 50 a second the box is mostly idle; the burst puts the API's intake near 700 a second and the workers' at about 100, the limit of their slots. `load/run.sh` writes the commit each run measured. |
 | 2026-11-30 | §15.3 — the scenarios built, 10.2b: k6 scripts for sustained, burst and starvation (the kill scenario reuses sustained), `load/run.sh` to run one on a fresh box, and `load/collect.mjs` for the targets in the database. What "waiting" counts and which side checks which target are written down. Tried at reduced load only; the full runs follow. |

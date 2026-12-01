@@ -538,8 +538,10 @@ Each step is motivated by the failure of the one before it.
   sized by `DATABASE_POOL_MAX`; k6 samples them; `load/ceiling.sh` steps the rate up. The full runs
   left the box mostly idle at 50 a second, so the ceiling is the rate at which a target breaks;
   the method is in §15.3, written before its runs.
-- [ ] **10.5b · The ceiling and queue backpressure** — both sweeps of §15.3's _The ceiling_, and
-  where the excess goes past it.
+- [x] **10.5b · The ceiling and queue backpressure** — both sweeps of §15.3's _The ceiling_, and
+  where the excess goes past it. 100 a second as built, the workers' slots the limit; 300 with 20
+  slots a worker, the API's one process the limit. Past it the excess waits in the queue or slows
+  the submit, and nothing is lost; D34, refusing work on a deep backlog, is deferred.
   ```
   _Pool exhaustion is the usual first ceiling._
   ```
