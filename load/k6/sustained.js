@@ -3,9 +3,8 @@
 // (A9), where load/run.sh kills a worker in the middle of it.
 import exec from 'k6/execution';
 import {
-  depthScenario,
+  samplerScenario,
   mixed,
-  sampleDepth,
   submit,
   summaryTrendStats,
 } from './lib.js';
@@ -26,7 +25,7 @@ export const options = {
       maxVUs: 200,
       exec: 'submits',
     },
-    depth: depthScenario(DURATION),
+    sampler: samplerScenario(DURATION),
   },
   // The targets k6 can see. A missed one fails the run.
   thresholds: {
@@ -39,14 +38,13 @@ export const options = {
   summaryTrendStats,
 };
 
-// Accounts in turn: at 50 a second over 100 of them, each sends one every two
-// seconds, half its rate limit.
+// Accounts in turn: load/run.sh seeds two for every submit a second, so each
+// sends one every two seconds, half its rate limit, at any rate.
 export function submits() {
   const n = exec.scenario.iterationInTest;
 
   submit(n, mixed(n));
 }
 
-export function depth() {
-  sampleDepth();
-}
+// k6 runs only what the script itself exports.
+export { sample } from './lib.js';

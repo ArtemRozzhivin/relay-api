@@ -4,9 +4,8 @@
 import exec from 'k6/execution';
 import {
   charge,
-  depthScenario,
+  samplerScenario,
   mock,
-  sampleDepth,
   submit,
   summaryTrendStats,
 } from './lib.js';
@@ -32,7 +31,7 @@ export const options = {
       preAllocatedVUs: 10,
       exec: 'fast',
     },
-    depth: depthScenario('2m'),
+    sampler: samplerScenario('2m'),
   },
   thresholds: {
     submits_failed: ['rate==0'],
@@ -50,6 +49,5 @@ export function fast() {
   submit(n, charge(n));
 }
 
-export function depth() {
-  sampleDepth();
-}
+// k6 runs only what the script itself exports.
+export { sample } from './lib.js';

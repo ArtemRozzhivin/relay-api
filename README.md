@@ -155,10 +155,18 @@ load/run.sh kill         # sustained, with a worker killed at minute 5
 load/run.sh starvation   # slow jobs, then fast ones behind them
 ```
 
-Each run starts a fresh box, seeds 100 accounts with API keys, runs the scenario with k6, waits for
+Each run starts a fresh box, seeds accounts with API keys, runs the scenario with k6, waits for
 every job to finish and checks the targets; it exits non-zero when one is missed. The numbers land
 in `load/results/`, with the commit they measured; the runs behind §15.3's results are kept in
-`load/reports/`. To use the box by hand:
+`load/reports/`. To find the highest rate the box holds, try rising rates, two minutes each, until
+one misses a target:
+
+```bash
+load/ceiling.sh 50 75 100 125
+WORKER_CONCURRENCY=20 load/ceiling.sh 100 150 200   # with more of the workers' slots
+```
+
+To use the box by hand:
 
 ```bash
 docker compose -f load/compose.yml up -d --build --wait   # build the image, migrate, start

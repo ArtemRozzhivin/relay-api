@@ -7,6 +7,7 @@
 # database; the run exits non-zero when either misses one. Everything lands
 # in load/results/<time>-<scenario>/. RATE, DURATION, PER_USER, SLOW and
 # KILL_AT shorten a run to try the tooling; the targets are for the defaults.
+# WORKER_CONCURRENCY and DATABASE_POOL_MAX change the box (load/ceiling.sh).
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -25,10 +26,15 @@ run="$(date +%Y%m%d-%H%M%S)-$scenario"
 out="results/$run"
 compose=(docker compose -f compose.yml)
 
+# Two accounts for every submit a second, so none sends more than half its
+# 60 a minute, whatever the rate: a 429 would fail the run as a refused submit.
+rate=${RATE:-50}
+accounts=$((rate * 2 > 100 ? rate * 2 : 100))
+
 # Every run starts from an empty database, so no earlier run's jobs count.
 "${compose[@]}" down -v --remove-orphans
 "${compose[@]}" up -d --build --wait
-"${compose[@]}" run --rm seed
+"${compose[@]}" run --rm -e ACCOUNTS="$accounts" seed
 mkdir -p "$out"
 
 # A run's numbers mean something only against the code they measured.
@@ -36,6 +42,12 @@ git rev-parse HEAD >"$out/commit"
 if [ -n "$(git status --porcelain)" ]; then
   echo 'with uncommitted changes' >>"$out/commit"
 fi
+
+# What the run was set to; anything not listed was its default.
+{
+  env | grep -E '^(RATE|DURATION|PER_USER|SLOW|KILL_AT|WORKER_CONCURRENCY|DATABASE_POOL_MAX)=' || true
+  echo "ACCOUNTS=$accounts"
+} >"$out/settings"
 
 # Each container's CPU and memory every 5 s, while the load runs.
 (

@@ -1721,7 +1721,7 @@ AppModule  (bootstrap: NestFactory.create)
 ├── BullModule.forRootAsync          (connection only — no queue registered at the root)
 ├── MetricsModule.forRoot('api')     (the registry and HTTP metrics, §12.3)
 ├── ThrottlerModule.forRootAsync     (the rate limits' counters, §15.2)
-├── PrismaModule            (global; exports PrismaService)
+├── PrismaModule            (global; exports PrismaService, which builds the pool)
 ├── RedisModule             (global; exports the ioredis client)
 ├── AuthModule              → AuthController, AuthService, TokenService, PasswordService
 ├── JobsModule              → JobsController, JobsService, OutboxRelayService,
@@ -1735,13 +1735,15 @@ AppModule  (bootstrap: NestFactory.create)
 ├── UploadsModule           → UploadsController, UploadsService (signs upload slips)
 ├── ProductsModule          → ProductsController, ProductsService
 ├── ApiKeysModule           → ApiKeysController, ApiKeysService (§6.3f)
-└── providers               APP_GUARD: JwtAuthGuard, ApiKeyGuard, RateLimitGuard, RolesGuard —
+└── providers               DatabasePoolMetrics (§12.3);
+                            APP_GUARD: JwtAuthGuard, ApiKeyGuard, RateLimitGuard, RolesGuard —
                             in that order, which is the order they run (§10.2); APP_PIPE,
                             APP_FILTER, APP_INTERCEPTOR
 
 WorkerModule  (bootstrap: NestFactory.createApplicationContext)
 ├── ConfigModule / LoggerModule / PrismaModule   (same modules, worker env schema)
-├── MetricsModule.forRoot('worker'), JobMetrics  (served on METRICS_PORT when set, §12.3)
+├── MetricsModule.forRoot('worker'), JobMetrics, DatabasePoolMetrics
+│                           (served on METRICS_PORT when set, §12.3)
 ├── JobCoreModule
 ├── BullModule.registerQueue relay-jobs, relay-ai                    // CONSUMER
 ├── JobsProcessor           (WorkerHost, relay-jobs)
@@ -1865,6 +1867,7 @@ that fed only `ConfigService` would leave those four on their defaults.
 | `NODE_ENV` | enum | ✓ | ✓ | |
 | `PORT` | int | ✓ | — | |
 | `DATABASE_URL` | url | ✓ | ✓ | |
+| `DATABASE_POOL_MAX` | int 1–100 | ✓ | ✓ | Default 10, pg's own. Connections this process may hold; the API's and every worker's together must stay under Postgres's `max_connections`, 100 by default |
 | `REDIS_URL` | url | ✓ | ✓ | |
 | `JWT_ACCESS_SECRET` | str ≥32 | ✓ | — | |
 | `JWT_REFRESH_SECRET` | str ≥32 | ✓ | — | The worker mints no tokens |
@@ -1941,6 +1944,8 @@ never the API's — and serves nothing when it is unset. Every series carries `r
 | `relay_job_attempt_duration_seconds{type, outcome}` | worker | A histogram of every claimed attempt, from its claim to its outcome. `outcome` is `succeeded`, `retrying`, `dead_lettered`, `cancelled`, `handed_back` (stopped for a shutdown, uncounted), `rate_limited` (refused by a busy service; the queue waits, uncounted the first 20 times a delivery), `superseded` (another attempt had taken the job over) or `unrecorded` (the outcome could not be written; the queue delivers the job again) |
 | `relay_queue_depth{queue,state}` | API | Unfinished jobs by queue and where they wait: `outbox` (committed, not yet queued), `waiting`, `prioritized`, `delayed`, `active`. Read when scraped |
 | `relay_dead_letters{type}` | API | Dead-lettered jobs nobody has re-driven, every type listed. Read when scraped |
+| `relay_db_pool_connections{state}` | both | This process's database connections: `busy`, a query holds it, or `idle`. Read when scraped |
+| `relay_db_pool_waiting` | both | Queries in this process waiting for a connection because every one is busy: the pool, not Postgres, is the limit. Read when scraped |
 | `relay_http_request_duration_seconds{method, route, status}` | API | A histogram of every response, from the first middleware. `route` is the matched pattern (`/jobs/:id`), or `unmatched` for a `404` or a body the parser refused |
 
 The failure rate is computed by Prometheus from the histogram's count, not exported:
@@ -2124,7 +2129,7 @@ cases.
 | **A24** | **The parent cannot be lost.** The API — whose relay is the only thing that enqueues a row a worker wrote — is stopped while the pipeline's last batch waits on the model (`[llm:slow]`); the worker is killed as soon as that batch finishes; both are started again | While both were down, the finalize job and its outbox row were already there, unpublished. Then the relay publishes it (`attempts = 1`), it succeeds on attempt 1, and the pipeline is `COMPLETED` with one finalize job | PE |
 | **A25** | **Revocation is immediate.** A key reads `/jobs`; its owner revokes it; the key is used again at once, to read and to submit | Both later requests `401` from the same API process, never restarted; no job was made. A cached answer fails it | PF |
 | **A26** | **A key's plaintext exists nowhere.** Make a key and use it through both processes — a submit the worker runs, then a read — with JSON logs | The key's requests are logged under its `apiKeyId` with `Authorization` redacted, and the secret part is in neither process's log. Every textual column of every table is searched for it: none holds it; `ApiKey` holds the prefix and the SHA-256 | PF |
-| **A27** | **The backlog can be watched.** Submit 20 jobs with no worker running, then start one | Scraped from the API's own metrics port, `relay_queue_depth` rises by 20 and falls back to where it began; the worker's `relay_job_attempt_duration_seconds_count{outcome="succeeded"}` reaches 20. A job dead-lettered after it raises `relay_dead_letters` and counts as `dead_lettered` on the worker | 8 |
+| **A27** | **The backlog can be watched.** Submit 20 jobs with no worker running, then start one | Scraped from the API's own metrics port, `relay_queue_depth` rises by 20 and falls back to where it began; the worker's `relay_job_attempt_duration_seconds_count{outcome="succeeded"}` reaches 20. A job dead-lettered after it raises `relay_dead_letters` and counts as `dead_lettered` on the worker. Each process reports its own database pool | 8 |
 | **A28** | **A job's story is found by one id.** Under a chosen `X-Request-Id`, submit a job that fails twice, then re-drive it under another; and one that succeeds. Both processes log JSON, as in production | Under the submit's id: the API's lines for the submit, and every worker line of both attempts, the handler's included, each naming the job, its type and its attempt, ending in the dead letter. No line about the job is without it. The re-drive's runs are under the re-drive's id, none under the submit's. A succeeded job's lines end in one saying so | 8 |
 | **A29** | **A provider's rate limit slows only its own jobs.** The AI queue limited to 1 job a second; 4 `ai.enrich` jobs, then 3 `MOCK` jobs, queued before the worker starts | Every job `SUCCEEDED`, and every `ai.enrich` outbox row names `relay-ai`. The `ai.enrich` jobs started at least a window apart; every `MOCK` job finished before the second `ai.enrich` job started | PD |
 
@@ -2524,8 +2529,8 @@ A target missed is reported with its measurement and what meeting it would take,
 
 #### What a run records
 
-k6's latency percentiles and failed requests; `relay_queue_depth` from `/metrics`, every 5 s;
-from `Job`, each job's wait and run time and when the last one finished; the `SideEffect` count;
+k6's latency percentiles and failed requests; `relay_queue_depth` and every process's
+`relay_db_pool_*` from `/metrics`, every 5 s; from `Job`, each job's wait and run time and when the last one finished; the `SideEffect` count;
 and each container's CPU and memory from `docker stats`. Each run's numbers are kept in the repo
 with the commit they ran against: `load/run.sh` writes it into the run's folder, noting uncommitted
 changes, and the runs a result rests on are copied to `load/reports/`.
@@ -2550,16 +2555,20 @@ each whole minute, `CHARGE`'s wait. A run that misses either kind exits non-zero
   the app's own build, since sign-up allows 5 an hour from one address. The keys go to
   `load/results/`, which git ignores.
 - **`load/k6/`**: `sustained.js` (also the kill scenario's load), `burst.js`, `starvation.js`, and
-  `lib.js` with the submit, the job mix and the depth sample. Each run's idempotency keys start
-  with its own id. _Built in 10.2b._
+  `lib.js` with the submit, the job mix and the sample of the depth and the pools. Each run's
+  idempotency keys start with its own id. _Built in 10.2b._
 - **`load/run.sh <scenario>`**: a fresh box (`down -v`, up, seed), `docker stats` every 5 s, the
   scenario, then the collector; for `kill`, worker-1 is `SIGKILL`ed at 5 minutes and started again
   30 s later with `docker start`, which, unlike compose, does not run the migrations again.
-  Results go to `load/results/<time>-<scenario>/`, with the commit.
+  Seeds two accounts for every submit a second, at least 100. Results go to
+  `load/results/<time>-<scenario>/`, with the commit and the run's settings.
 - **`load/collect.mjs`**: the database's targets, and each container's CPU and memory, into
   `summary.json`.
 - **`load/reports/<run>/`**: the runs the results below rest on, kept in the repo: k6's summary,
   the collector's `summary.json`, `docker stats`, and the commit.
+- **`load/ceiling.sh <rate>…`**: the sustained scenario at each rate in turn, two minutes each, until
+  one misses a target (_The ceiling_, below). `WORKER_CONCURRENCY` and `DATABASE_POOL_MAX` set the
+  box's. _Built in 10.5a._
 
 #### Results — 2026-11-30, at `15e94bf`
 
@@ -2596,6 +2605,29 @@ The four scenarios at full size, one after another on the box.
   waited behind them in the one queue. D6a's trigger is met; 10.6 splits the queue.
 - **Not yet found:** the ceiling under sustained load. 50 a second is half the arithmetic's
   capacity, and the box carried it with room to spare; 10.5 raises the rate until a target breaks.
+
+#### The ceiling (10.5) — written 2026-12-01, before its runs
+
+The ceiling is the highest rate at which every sustained target holds — latency, failed submits,
+depth, the rate kept, keeping up, the drain, A2, A3, run once — for two minutes on a fresh box.
+`load/ceiling.sh` tries rising rates and stops at the first miss. Every rate gets two accounts per
+submit a second, so the rate limits never bind.
+
+| Sweep | The box | Rates | Expected, by arithmetic |
+|---|---|---|---|
+| As built | `WORKER_CONCURRENCY` 5, pools of 10 | 50, 75, 100, 125 | About 100 a second: 10 slots at some 100 ms a job. Depth and keeping up break first, not latency |
+| More slots | `WORKER_CONCURRENCY` 20 | 100, 150, 200, 250, 300, 400 | Up to some 400 by the slots. What binds before that is what the sweep is for: the two cores, a worker's 20 jobs sharing its 10 connections, or Postgres |
+
+Each run also records every process's pool: connections busy and queries waiting, every 5 s. A
+sample is an instant, so a pool that waits only between two of them is missed; one that binds
+waits at most of them. If a pool waits at the ceiling, the same rate again with
+`DATABASE_POOL_MAX` raised shows whether it was the limit.
+
+**Backpressure.** Relay refuses no work for being busy: a submit is accepted once Postgres has it,
+and the queue absorbs what the workers cannot run yet. The run that misses is kept like the
+others, because it shows where the excess goes: into the queue, the outbox, or the submit's own
+latency. A2, A3 and run once must hold in it too — overload may delay work, never lose it or repeat
+it. Whether Relay should refuse work past some depth is decided from what it shows.
 
 ---
 
@@ -3024,6 +3056,7 @@ A spec line that survives contact with code should be **edited, not defended**.
 | 2026-10-28 | §9.2 — `job.updated` carries `progress`, and progress emits are throttled to one per job per 500 ms with the last one always sent. The window governs the database write too: one clock, one staleness window, and it also bounds the write amplification a client could ask for with `steps: 100`. A12b registered for both halves. |
 | 2026-10-28 | §5, §6.2, §9.2, D22 — `CANCELLED` and `cancelRequested` added, with `POST /jobs/:id/cancel`. The API may finish only a `QUEUED` job; a `RUNNING` one is finished by the worker when its handler stops at a boundary. The worker checks the flag before claiming, so a cancel never strands a job and a retry never re-runs a cancelled handler. A cancel of a job that already succeeded or was dead-lettered is `409 JOB_ALREADY_FINISHED`; only an already-cancelled job answers `202`. §4.3's `progress` row corrected to `<=`. |
 | 2026-10-28 | §6.2, §14, D11 — **decided**: `POST /jobs/retry` re-drives dead letters by type, error code and dead-letter window, one bounded batch per call, writing outbox rows in the same transaction so the relay publishes them. A5c registered. The dead-letter error codes are one list the worker's writes are checked against at compile time. |
+| 2026-12-01 | §11, §12.3, §14, §15.3 — the ceiling's method and tooling, 10.5a, written before its runs: the highest rate at which every sustained target holds for two minutes, in two sweeps (the box as built, then 20 slots a worker), with what happens past it kept as the backpressure record. Each process reports its database pool (`relay_db_pool_connections{state}`, `relay_db_pool_waiting`), sized by `DATABASE_POOL_MAX` (default 10, pg's own), and A27 checks both processes do. `load/ceiling.sh` steps the rate; `load/run.sh` seeds two accounts per submit a second and records each run's settings. |
 | 2026-11-30 | §15.3 — results, 10.3 and 10.4: the four scenarios at full size at `15e94bf`, kept in `load/reports/`. Every target met but D6a: `CHARGE` waited p95 92.9 s behind the slow jobs, so 10.6 splits the queue. A9 passes, and across 62 402 jobs on two workers none was claimed twice. At 50 a second the box is mostly idle; the burst puts the API's intake near 700 a second and the workers' at about 100, the limit of their slots. `load/run.sh` writes the commit each run measured. |
 | 2026-11-30 | §15.3 — the scenarios built, 10.2b: k6 scripts for sustained, burst and starvation (the kill scenario reuses sustained), `load/run.sh` to run one on a fresh box, and `load/collect.mjs` for the targets in the database. What "waiting" counts and which side checks which target are written down. Tried at reduced load only; the full runs follow. |
 | 2026-11-26 | §13.1, §13.4, §15.3 — the box built, 10.2a: a `Dockerfile` (one image for the API and the worker, a `migrate` target for the release step, run as `node`, no `.env` inside), `load/compose.yml` (the API, two workers and Redis pinned to two cores and 4 GB; Postgres on four others; its own database), and `load/seed.mjs` (100 accounts with keys from the app's own minting). |

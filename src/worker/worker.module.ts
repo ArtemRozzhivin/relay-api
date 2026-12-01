@@ -14,6 +14,7 @@ import { workerEnvSchema, type WorkerEnv } from '../config/env.schema.js';
 import { buildWorkerLoggerParams } from '../common/logging/logger.params.js';
 import { MetricsModule } from '../metrics/metrics.module.js';
 import { JobMetrics } from './job-metrics.js';
+import { DatabasePoolMetrics } from '../prisma/database-pool-metrics.js';
 
 @Module({
   imports: [
@@ -46,6 +47,7 @@ import { JobMetrics } from './job-metrics.js';
     StrandedJobSweeper,
     ImageFolderSweeper,
     JobMetrics,
+    DatabasePoolMetrics,
   ],
 })
 export class WorkerModule {}

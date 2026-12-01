@@ -21,6 +21,7 @@ import { LoggerModule } from 'nestjs-pino';
 import { buildLoggerParams } from './common/logging/logger.params.js';
 import { MetricsModule } from './metrics/metrics.module.js';
 import { HttpMetrics } from './metrics/http-metrics.js';
+import { DatabasePoolMetrics } from './prisma/database-pool-metrics.js';
 import {
   RateLimitGuard,
   rateLimitOptions,
@@ -66,6 +67,7 @@ import { ApiKeyGuard } from './api-keys/api-key.guard.js';
   providers: [
     AppService,
     HttpMetrics,
+    DatabasePoolMetrics,
     {
       provide: APP_PIPE,
       useClass: StandardSchemaValidationPipe,

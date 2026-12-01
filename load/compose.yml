@@ -37,6 +37,11 @@ x-app: &app
     AWS_ACCESS_KEY_ID: load-box-none
     AWS_SECRET_ACCESS_KEY: load-box-none
     LLM_PROVIDER: fake
+    # The app's defaults unless a run sets them (load/ceiling.sh raises them
+    # to see what binds after the worker's slots). Only workers read the
+    # concurrency.
+    WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-5}
+    DATABASE_POOL_MAX: ${DATABASE_POOL_MAX:-10}
 
 services:
   postgres:
@@ -102,18 +107,25 @@ services:
       timeout: 3s
       retries: 30
 
+  # Their metrics are for k6 inside the box, so no port is published.
   worker-1:
     <<: *app
     command: ['node', 'dist/worker.js']
     mem_limit: 1g
+    environment:
+      <<: *app-env
+      METRICS_PORT: '9464'
 
   worker-2:
     <<: *app
     command: ['node', 'dist/worker.js']
     mem_limit: 1g
+    environment:
+      <<: *app-env
+      METRICS_PORT: '9464'
 
-  # One account per hundredth of the load, each with a write key, written to
-  # results/accounts.json for k6. Uses the app's own key minting.
+  # The accounts, each with a write key, written to results/accounts.json for
+  # k6; load/run.sh sets how many. Uses the app's own key minting.
   seed:
     image: relay-api:load
     profiles: [tools]
@@ -152,6 +164,7 @@ services:
     environment:
       RELAY_URL: http://api:3000
       RELAY_METRICS_URL: http://api:9464/metrics
+      RELAY_WORKER_METRICS_URLS: http://worker-1:9464/metrics http://worker-2:9464/metrics
 
 volumes:
   pgdata:

@@ -3,9 +3,8 @@
 // absorbs and drains what the workers cannot run at once.
 import exec from 'k6/execution';
 import {
-  depthScenario,
+  samplerScenario,
   mixed,
-  sampleDepth,
   submit,
   summaryTrendStats,
 } from './lib.js';
@@ -23,7 +22,7 @@ export const options = {
       exec: 'submits',
     },
     // Past the last submit too: the depth after a burst is how it drains.
-    depth: depthScenario('90s'),
+    sampler: samplerScenario('90s'),
   },
   thresholds: {
     'http_req_duration{name:submit}': ['p(95)<=500'],
@@ -37,6 +36,5 @@ export function submits() {
   submit(exec.vu.idInTest - 1, mixed(exec.scenario.iterationInTest));
 }
 
-export function depth() {
-  sampleDepth();
-}
+// k6 runs only what the script itself exports.
+export { sample } from './lib.js';

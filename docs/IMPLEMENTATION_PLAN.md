@@ -534,9 +534,12 @@ Each step is motivated by the failure of the one before it.
   ```
   _Single-worker runs cannot detect a broken claim guard._
   ```
-- [ ] **10.5 · Observe connection-pool behaviour** and queue backpressure. The full runs left the
-  box mostly idle at 50 a second, so this raises the rate until a target breaks: that is the
-  ceiling.
+- [x] **10.5a · Observe connection-pool behaviour: the tooling.** Each process reports its pool,
+  sized by `DATABASE_POOL_MAX`; k6 samples them; `load/ceiling.sh` steps the rate up. The full runs
+  left the box mostly idle at 50 a second, so the ceiling is the rate at which a target breaks;
+  the method is in §15.3, written before its runs.
+- [ ] **10.5b · The ceiling and queue backpressure** — both sweeps of §15.3's _The ceiling_, and
+  where the excess goes past it.
   ```
   _Pool exhaustion is the usual first ceiling._
   ```
