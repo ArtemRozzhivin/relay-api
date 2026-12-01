@@ -31,6 +31,12 @@ compose=(docker compose -f compose.yml)
 "${compose[@]}" run --rm seed
 mkdir -p "$out"
 
+# A run's numbers mean something only against the code they measured.
+git rev-parse HEAD >"$out/commit"
+if [ -n "$(git status --porcelain)" ]; then
+  echo 'with uncommitted changes' >>"$out/commit"
+fi
+
 # Each container's CPU and memory every 5 s, while the load runs.
 (
   while true; do

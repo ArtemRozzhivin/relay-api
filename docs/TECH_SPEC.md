@@ -2527,7 +2527,8 @@ A target missed is reported with its measurement and what meeting it would take,
 k6's latency percentiles and failed requests; `relay_queue_depth` from `/metrics`, every 5 s;
 from `Job`, each job's wait and run time and when the last one finished; the `SideEffect` count;
 and each container's CPU and memory from `docker stats`. Each run's numbers are kept in the repo
-with the commit they ran against.
+with the commit they ran against: `load/run.sh` writes it into the run's folder, noting uncommitted
+changes, and the runs a result rests on are copied to `load/reports/`.
 
 "Waiting" is `relay-jobs`' committed jobs not yet running: those still in the outbox and those
 `waiting`, `prioritized` or `delayed` in the queue. k6 checks the targets it can see — latency,
@@ -2554,9 +2555,47 @@ each whole minute, `CHARGE`'s wait. A run that misses either kind exits non-zero
 - **`load/run.sh <scenario>`**: a fresh box (`down -v`, up, seed), `docker stats` every 5 s, the
   scenario, then the collector; for `kill`, worker-1 is `SIGKILL`ed at 5 minutes and started again
   30 s later with `docker start`, which, unlike compose, does not run the migrations again.
-  Results go to `load/results/<time>-<scenario>/`.
+  Results go to `load/results/<time>-<scenario>/`, with the commit.
 - **`load/collect.mjs`**: the database's targets, and each container's CPU and memory, into
   `summary.json`.
+- **`load/reports/<run>/`**: the runs the results below rest on, kept in the repo: k6's summary,
+  the collector's `summary.json`, `docker stats`, and the commit.
+
+#### Results — 2026-11-30, at `15e94bf`
+
+The four scenarios at full size, one after another on the box.
+
+| What | Scenario | Target | Measured | |
+|---|---|---|---|---|
+| Submit latency | Sustained | p95 ≤ 100 ms, p99 ≤ 250 ms | p95 4.9 ms, p99 7.7 ms | met |
+| Submit latency | Burst | p95 ≤ 500 ms | p95 200 ms, p99 538 ms | met |
+| Failed submits | Every one | None | None of 62 402 | met |
+| Keeping up | Sustained | Each minute within 5 % | 9 of 9, the widest 4 jobs in 3 000 | met |
+| Queue depth | Sustained | ≤ 200 waiting | 0 at every sample | met |
+| Drain | Sustained, burst, kill | ≤ 60 s | 0.1 s, 16.7 s, 0.1 s | met |
+| A2 | Every one | Terminal = accepted | 30 001, 2 000, 30 001 and 400, all terminal | met |
+| A3 | Kill | One `SideEffect` per `CHARGE` | 6 000 for 6 000 | met |
+| Run once | Every one | First attempt, but the killed worker's | None retried; in kill 3, of the 5 allowed | met |
+| D6a | Starvation | `CHARGE` waits p95 ≤ 5 s | p95 92.9 s, worst 95.8 s | **missed** |
+| D10 | A18, on the box | No stall, event loop ≤ 1 s late | Not yet run: 10.6 | — |
+
+- **Sustained:** at 50 a second the box is mostly idle. The API averaged 17 % of a core, each
+  worker 7 %, Redis 4 %: about a sixth of the two cores. The latency is a floor (_The box_).
+- **Burst** reaches the ceilings the sustained rate does not. The API took the 2 000 submits in
+  under 3 s, some 700 a second, at up to 1.2 cores. The workers ran them at about 100 a second,
+  2 000 jobs from the first submit to the last finish in some 19 s, while their CPU stayed under a
+  third of a core: the 10 slots of `WORKER_CONCURRENCY` at about 100 ms a job, as the arithmetic
+  said. Their ceiling is their slots, not their CPU.
+- **Kill (A9):** worker-1 `SIGKILL`ed at minute 5 and started 30 s later. 3 jobs needed a second
+  attempt; none was lost, and each of the 6 000 charges wrote its side effect once. Submit latency
+  held: p99 8.8 ms, the slowest single submit 302 ms.
+- **Two workers (10.4):** across 62 402 jobs, none was claimed twice. Every claim counts an
+  attempt, and outside the kill every job finished on its first; only a release hands one back,
+  on a graceful stop or a busy service, and these runs have neither.
+- **Starvation (D6a):** the 100 slow jobs filled the 10 slots for some 100 s, and the charges
+  waited behind them in the one queue. D6a's trigger is met; 10.6 splits the queue.
+- **Not yet found:** the ceiling under sustained load. 50 a second is half the arithmetic's
+  capacity, and the box carried it with room to spare; 10.5 raises the rate until a target breaks.
 
 ---
 
@@ -2985,6 +3024,7 @@ A spec line that survives contact with code should be **edited, not defended**.
 | 2026-10-28 | §9.2 — `job.updated` carries `progress`, and progress emits are throttled to one per job per 500 ms with the last one always sent. The window governs the database write too: one clock, one staleness window, and it also bounds the write amplification a client could ask for with `steps: 100`. A12b registered for both halves. |
 | 2026-10-28 | §5, §6.2, §9.2, D22 — `CANCELLED` and `cancelRequested` added, with `POST /jobs/:id/cancel`. The API may finish only a `QUEUED` job; a `RUNNING` one is finished by the worker when its handler stops at a boundary. The worker checks the flag before claiming, so a cancel never strands a job and a retry never re-runs a cancelled handler. A cancel of a job that already succeeded or was dead-lettered is `409 JOB_ALREADY_FINISHED`; only an already-cancelled job answers `202`. §4.3's `progress` row corrected to `<=`. |
 | 2026-10-28 | §6.2, §14, D11 — **decided**: `POST /jobs/retry` re-drives dead letters by type, error code and dead-letter window, one bounded batch per call, writing outbox rows in the same transaction so the relay publishes them. A5c registered. The dead-letter error codes are one list the worker's writes are checked against at compile time. |
+| 2026-11-30 | §15.3 — results, 10.3 and 10.4: the four scenarios at full size at `15e94bf`, kept in `load/reports/`. Every target met but D6a: `CHARGE` waited p95 92.9 s behind the slow jobs, so 10.6 splits the queue. A9 passes, and across 62 402 jobs on two workers none was claimed twice. At 50 a second the box is mostly idle; the burst puts the API's intake near 700 a second and the workers' at about 100, the limit of their slots. `load/run.sh` writes the commit each run measured. |
 | 2026-11-30 | §15.3 — the scenarios built, 10.2b: k6 scripts for sustained, burst and starvation (the kill scenario reuses sustained), `load/run.sh` to run one on a fresh box, and `load/collect.mjs` for the targets in the database. What "waiting" counts and which side checks which target are written down. Tried at reduced load only; the full runs follow. |
 | 2026-11-26 | §13.1, §13.4, §15.3 — the box built, 10.2a: a `Dockerfile` (one image for the API and the worker, a `migrate` target for the release step, run as `node`, no `.env` inside), `load/compose.yml` (the API, two workers and Redis pinned to two cores and 4 GB; Postgres on four others; its own database), and `load/seed.mjs` (100 accounts with keys from the app's own minting). |
 | 2026-11-26 | §15, §15.3 — phase 10 written, 10.1: the box the load runs on (the API, two workers and Redis on two pinned cores and 4 GB, Postgres apart, as the managed one will be), the load (100 seeded accounts under the real rate limits, `MOCK` and `CHARGE` jobs), four scenarios (sustained, burst, kill for A9, starvation for D6a) and their numeric targets, fixed before any run. Phase 11's Dockerfile is built in phase 10, and phase 11 repeats A18 on the real host. |

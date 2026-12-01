@@ -1,0 +1,94 @@
+{
+  "run": "20261130-203736-burst",
+  "scenario": "burst",
+  "accepted": 2000,
+  "jobs": {
+    "total": 2000,
+    "terminal": 2000,
+    "unfinished": 0,
+    "succeeded": 2000,
+    "dead_lettered": 0,
+    "retried": 0,
+    "charges": 400,
+    "drain_s": 16.695
+  },
+  "effects": {
+    "rows": 400,
+    "jobs": 400
+  },
+  "timings": [
+    {
+      "type": "CHARGE",
+      "wait_p95_s": 15.71365,
+      "wait_max_s": 16.593,
+      "run_p95_s": 0.055
+    },
+    {
+      "type": "MOCK",
+      "wait_p95_s": 15.712,
+      "wait_max_s": 16.594,
+      "run_p95_s": 0.106
+    }
+  ],
+  "perMinute": [
+    {
+      "minute": 0,
+      "submitted": 2000,
+      "finished": 2000
+    }
+  ],
+  "containers": {
+    "relay-load-api-1": {
+      "cpuMaxPct": 119.9,
+      "cpuSum": 206.12000000000006,
+      "samples": 13,
+      "memMaxMiB": 230.8
+    },
+    "relay-load-postgres-1": {
+      "cpuMaxPct": 52.45,
+      "cpuSum": 102.12,
+      "samples": 13,
+      "memMaxMiB": 84.13
+    },
+    "relay-load-redis-1": {
+      "cpuMaxPct": 5.25,
+      "cpuSum": 27.950000000000006,
+      "samples": 13,
+      "memMaxMiB": 13.53
+    },
+    "relay-load-worker-1-1": {
+      "cpuMaxPct": 26.93,
+      "cpuSum": 71.85,
+      "samples": 13,
+      "memMaxMiB": 165.5
+    },
+    "relay-load-worker-2-1": {
+      "cpuMaxPct": 21.09,
+      "cpuSum": 59.92000000000001,
+      "samples": 13,
+      "memMaxMiB": 164
+    }
+  },
+  "targets": [
+    {
+      "name": "A2: every accepted job ended",
+      "met": true,
+      "measured": "2000 ended of 2000 accepted, 2000 in the database, 0 unfinished"
+    },
+    {
+      "name": "A3: every charge's side effect once",
+      "met": true,
+      "measured": "400 side effects for 400 charges, 400 distinct jobs"
+    },
+    {
+      "name": "Each job run once",
+      "met": true,
+      "measured": "0 needed another attempt (0 allowed)"
+    },
+    {
+      "name": "Drain within 60 s",
+      "met": true,
+      "measured": "16.7 s after the last submit"
+    }
+  ]
+}

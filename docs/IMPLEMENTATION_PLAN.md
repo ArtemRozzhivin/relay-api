@@ -523,15 +523,20 @@ Each step is motivated by the failure of the one before it.
   ```
   _Different shapes expose different bottlenecks._
   ```
-- [ ] **10.3 · Run A9** — kill a worker mid-run under sustained load; A2 and A3 must still hold.
+- [x] **10.3 · Run A9** — kill a worker mid-run under sustained load; A2 and A3 must still hold.
+  Held at full size: 30 001 jobs all ended, 6 000 side effects for 6 000 charges, 3 jobs retried.
+  The four runs and every target's measurement are in §15.3's results.
   ```
   _Correctness claims are unproven until they are contended._
   ```
-- [ ] **10.4 · Scale to ≥2 worker instances**; confirm no job is processed twice.
+- [x] **10.4 · Scale to ≥2 worker instances**; confirm no job is processed twice. Two workers in
+  every run: across 62 402 jobs none was claimed twice, the kill's 3 retries aside.
   ```
   _Single-worker runs cannot detect a broken claim guard._
   ```
-- [ ] **10.5 · Observe connection-pool behaviour** and queue backpressure.
+- [ ] **10.5 · Observe connection-pool behaviour** and queue backpressure. The full runs left the
+  box mostly idle at 50 a second, so this raises the rate until a target breaks: that is the
+  ceiling.
   ```
   _Pool exhaustion is the usual first ceiling._
   ```
@@ -551,7 +556,7 @@ Each step is motivated by the failure of the one before it.
 ### Done when
 
 - [ ] The targets from 10.1 are met, or the gap is documented
-- [ ] **A9 passes**
+- [x] **A9 passes**
 - [ ] D6a is closed and D10 re-measured on the target host, with numbers attached
 
 ---
