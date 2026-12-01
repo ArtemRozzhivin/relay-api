@@ -1,6 +1,8 @@
 import 'dotenv/config';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { createServer } from 'node:net';
+import { resolve } from 'node:path';
 import { PrismaPg } from '@prisma/adapter-pg';
 import { Redis } from 'ioredis';
 import { Queue } from 'bullmq';
@@ -16,9 +18,37 @@ import {
   QUEUES,
   messageId,
 } from '../../src/jobs/delivery/job-queue.js';
+import { workerEnvSchema } from '../../src/config/env.schema.js';
 import { postUploadForm } from '../support/upload-form.js';
 
 const QUEUE_PREFIX = 'bull:relay-jobs';
+
+// What a worker in a container is given, by name: what its config reads, and
+// what the AWS SDK and Node read for themselves. Not the whole environment —
+// the host's PATH and HOME mean nothing inside the image.
+const BOXED_WORKER_ENV = [
+  ...Object.keys(workerEnvSchema.shape),
+  'AWS_ACCESS_KEY_ID',
+  'AWS_SECRET_ACCESS_KEY',
+  'AWS_SESSION_TOKEN',
+  'NODE_OPTIONS',
+  'UV_THREADPOOL_SIZE',
+];
+
+// The host's Postgres and Redis, as a container reaches them.
+const viaHostGateway = (url: string | undefined) => {
+  if (url === undefined) {
+    return url;
+  }
+
+  const parsed = new URL(url);
+
+  if (['localhost', '127.0.0.1'].includes(parsed.hostname)) {
+    parsed.hostname = 'host.docker.internal';
+  }
+
+  return parsed.toString();
+};
 
 // Each harness binds its own port. Sharing one meant a slow-to-die API from the
 // previous test file still held it, the new one exited with EADDRINUSE, and the
@@ -65,9 +95,15 @@ export interface JobEvent {
 export class ProcessHandle {
   private output = '';
 
+  /**
+   * @param container The worker's container, when it runs in one: `child` is
+   *   then only the docker CLI attached to it, and a signal to the CLI would
+   *   leave the worker running, so signals go to the container.
+   */
   constructor(
     readonly name: string,
     private readonly child: ChildProcess,
+    private readonly container?: string,
   ) {
     child.stdout?.on('data', (chunk) => (this.output += String(chunk)));
     child.stderr?.on('data', (chunk) => (this.output += String(chunk)));
@@ -111,9 +147,16 @@ export class ProcessHandle {
     }
 
     try {
-      this.child.kill(signal);
+      if (this.container === undefined) {
+        this.child.kill(signal);
+      } else {
+        execFileSync('docker', ['kill', `--signal=${signal}`, this.container], {
+          stdio: 'ignore',
+        });
+      }
     } catch {
-      // ESRCH — it exited between the check and the signal.
+      // ESRCH, or no such container — it exited between the check and the
+      // signal.
     }
   }
 
@@ -236,10 +279,68 @@ export class RelayHarness {
 
   startWorker(name = 'worker', env: NodeJS.ProcessEnv = {}) {
     // The assertions about the model make it fail through product names.
-    return this.spawnNode(name, 'dist/worker.js', {
-      FAKE_LLM_DIRECTIVES: 'true',
+    const workerEnv = { FAKE_LLM_DIRECTIVES: 'true', ...env };
+    const cpuset = process.env.RELAY_WORKER_CPUSET;
+
+    return cpuset === undefined
+      ? this.spawnNode(name, 'dist/worker.js', workerEnv)
+      : this.spawnBoxedWorker(name, cpuset, workerEnv);
+  }
+
+  /**
+   * The worker as the load box runs it (TECH_SPEC §15.3): its image,
+   * `relay-api:load`, pinned to the cores `RELAY_WORKER_CPUSET` names, so an
+   * assertion measures it on a small host's cores rather than this machine's.
+   * Postgres and Redis stay the host's. The image is built by
+   * `docker compose -f load/compose.yml build api`, not here.
+   */
+  private spawnBoxedWorker(
+    name: string,
+    cpuset: string,
+    env: NodeJS.ProcessEnv,
+  ) {
+    const container = `relay-${name}-${randomUUID().slice(0, 8)}`;
+    const given: NodeJS.ProcessEnv = {
+      ...process.env,
+      LOG_LEVEL: 'info',
       ...env,
-    });
+      // The image has no pino-pretty, which development's logger loads.
+      NODE_ENV: 'production',
+    };
+    const boxed: NodeJS.ProcessEnv = {
+      ...given,
+      DATABASE_URL: viaHostGateway(given.DATABASE_URL),
+      REDIS_URL: viaHostGateway(given.REDIS_URL),
+      // A module loaded beside the worker, such as A18's probe, from the
+      // repo's test/ mounted where the image keeps the app.
+      NODE_OPTIONS: given.NODE_OPTIONS?.replaceAll(process.cwd(), '/app'),
+    };
+    const child = spawn(
+      'docker',
+      [
+        'run',
+        '--rm',
+        `--name=${container}`,
+        `--cpuset-cpus=${cpuset}`,
+        '--memory=1g',
+        '--add-host=host.docker.internal:host-gateway',
+        `--volume=${resolve('test')}:/app/test:ro`,
+        // By name only: docker reads each value from its own environment, so
+        // no credential is ever on a command line.
+        ...BOXED_WORKER_ENV.filter((key) => boxed[key] !== undefined).flatMap(
+          (key) => ['--env', key],
+        ),
+        'relay-api:load',
+        'node',
+        'dist/worker.js',
+      ],
+      { env: boxed, stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+    const handle = new ProcessHandle(name, child, container);
+
+    this.processes.push(handle);
+
+    return handle;
   }
 
   async stop() {

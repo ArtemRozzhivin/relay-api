@@ -545,12 +545,18 @@ Each step is motivated by the failure of the one before it.
   ```
   _Pool exhaustion is the usual first ceiling._
   ```
-- [ ] **10.6 · Resolve D6a** (queue split) from measurements, and repeat **D10**'s (decided in PC on a
-  12-core machine) on the target host.
+- [x] **10.6a · Resolve D6a** (queue split) from measurements. Measured: `CHARGE` waited p95 92.9 s
+  behind slow `MOCK` jobs, over the 5 s trigger. Not split, by the owner's call: those are the
+  test types, and the API does not change in phase 10. Reopened when a real type (images,
+  imports) is measured waiting behind another (§8.1).
+- [x] **10.6b · Repeat D10** (decided in PC on a 12-core machine) on the target host: A18 with the
+  worker on the box's two cores. Three runs: no stall or retry, the event loop at most 48 ms late;
+  concurrency 5 holds. `RELAY_WORKER_CPUSET` runs an assertion's worker that way.
   ```
   _Both triggers are defined as measurements, not opinions._
   ```
-- [ ] **10.7 · Prune published `Outbox` rows.** The relay's query stays fast — the partial index
+- [ ] **10.7 · Prune published `Outbox` rows.** _Deferred 2026-12-01: a code change, and phase 10
+  changes no code for now; picked up later._ The relay's query stays fast — the partial index
   `Outbox_pending_idx` holds only unpublished rows — but published rows are never deleted, so the
   table itself grows for the life of the system.
   ```
@@ -560,9 +566,10 @@ Each step is motivated by the failure of the one before it.
 
 ### Done when
 
-- [ ] The targets from 10.1 are met, or the gap is documented
+- [x] The targets from 10.1 are met, or the gap is documented — every one met but D6a, documented
 - [x] **A9 passes**
-- [ ] D6a is closed and D10 re-measured on the target host, with numbers attached
+- [x] D6a is closed and D10 re-measured on the target host, with numbers attached — D6a measured
+  and not split (§8.1); D10 holds on two cores
 
 ---
 

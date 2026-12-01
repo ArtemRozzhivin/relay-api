@@ -140,6 +140,8 @@ worker, so it needs the stack running, as the assertions do. It costs about two 
 | Assertions  | `npm run test:assertions`  | The guarantees above, with real API and worker processes; ~16 minutes   |
 
 CI runs all three on every pull request. They always use the fake model, whatever `.env` says.
+Set `RELAY_WORKER_CPUSET=0,1` to run the assertions' workers in the load box's image on two pinned
+cores, as a small server would; build it first with `docker compose -f load/compose.yml build api`.
 `npm run test:live` is the one that calls the real one, and only by hand.
 
 ## Load tests
