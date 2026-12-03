@@ -1,0 +1,144 @@
+{
+  "run": "20261130-202725-kill",
+  "scenario": "kill",
+  "accepted": 30001,
+  "jobs": {
+    "total": 30001,
+    "terminal": 30001,
+    "unfinished": 0,
+    "succeeded": 30001,
+    "dead_lettered": 0,
+    "retried": 3,
+    "charges": 6000,
+    "drain_s": 0.105
+  },
+  "effects": {
+    "rows": 6000,
+    "jobs": 6000
+  },
+  "timings": [
+    {
+      "type": "CHARGE",
+      "wait_p95_s": 0.004,
+      "wait_max_s": 0.128,
+      "run_p95_s": 0.054
+    },
+    {
+      "type": "MOCK",
+      "wait_p95_s": 0.005,
+      "wait_max_s": 87.671,
+      "run_p95_s": 0.105
+    }
+  ],
+  "perMinute": [
+    {
+      "minute": 0,
+      "submitted": 3002,
+      "finished": 2997
+    },
+    {
+      "minute": 1,
+      "submitted": 3000,
+      "finished": 3001
+    },
+    {
+      "minute": 2,
+      "submitted": 3000,
+      "finished": 3000
+    },
+    {
+      "minute": 3,
+      "submitted": 3000,
+      "finished": 3000
+    },
+    {
+      "minute": 4,
+      "submitted": 3000,
+      "finished": 2996
+    },
+    {
+      "minute": 5,
+      "submitted": 3000,
+      "finished": 3001
+    },
+    {
+      "minute": 6,
+      "submitted": 3000,
+      "finished": 3003
+    },
+    {
+      "minute": 7,
+      "submitted": 3000,
+      "finished": 3000
+    },
+    {
+      "minute": 8,
+      "submitted": 3000,
+      "finished": 3000
+    },
+    {
+      "minute": 9,
+      "submitted": 2999,
+      "finished": 3000
+    },
+    {
+      "minute": 10,
+      "submitted": 0,
+      "finished": 3
+    }
+  ],
+  "containers": {
+    "relay-load-api-1": {
+      "cpuMaxPct": 28.68,
+      "cpuSum": 1397.5999999999997,
+      "samples": 86,
+      "memMaxMiB": 203.2
+    },
+    "relay-load-postgres-1": {
+      "cpuMaxPct": 26.06,
+      "cpuSum": 1139.3300000000004,
+      "samples": 86,
+      "memMaxMiB": 98.82
+    },
+    "relay-load-redis-1": {
+      "cpuMaxPct": 4.87,
+      "cpuSum": 302.9599999999999,
+      "samples": 86,
+      "memMaxMiB": 17.46
+    },
+    "relay-load-worker-1-1": {
+      "cpuMaxPct": 14.95,
+      "cpuSum": 660.5100000000002,
+      "samples": 81,
+      "memMaxMiB": 172.1
+    },
+    "relay-load-worker-2-1": {
+      "cpuMaxPct": 13.92,
+      "cpuSum": 662.5799999999999,
+      "samples": 86,
+      "memMaxMiB": 175.5
+    }
+  },
+  "targets": [
+    {
+      "name": "A2: every accepted job ended",
+      "met": true,
+      "measured": "30001 ended of 30001 accepted, 30001 in the database, 0 unfinished"
+    },
+    {
+      "name": "A3: every charge's side effect once",
+      "met": true,
+      "measured": "6000 side effects for 6000 charges, 6000 distinct jobs"
+    },
+    {
+      "name": "Each job run once",
+      "met": true,
+      "measured": "3 needed another attempt (5 allowed)"
+    },
+    {
+      "name": "Drain within 60 s",
+      "met": true,
+      "measured": "0.1 s after the last submit"
+    }
+  ]
+}

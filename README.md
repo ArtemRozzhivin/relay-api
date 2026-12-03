@@ -14,6 +14,17 @@ those claims has a test that kills real processes to prove it.
 - **CSV catalog import.** The client uploads straight to S3 with a presigned POST, so the API never
   carries the file. The worker streams it into Postgres 500 rows at a time in flat memory, resumes
   from its last committed batch after a crash, and leaves a downloadable report of the bad rows.
+- **Product images.** The worker downloads each product's image from the seller's URL through a
+  guard that reaches only public addresses, so a URL cannot point it at the cloud metadata
+  service, and stores three WebP sizes in S3.
+- **AI enrichment.** A language model gives each product a category from a fixed list and some
+  tags, and every answer is checked before anything is written. The model is Claude when you give
+  the worker a key, and otherwise a deterministic fake that needs no key and costs nothing.
+- **Pipelines.** `POST /pipelines` imports a catalog, fans out into enrichment and image batches,
+  and sums up what they did once the last one finishes.
+- **Limits per account.** Caps on unfinished jobs, one running pipeline, 5 000 products a store
+  and 20 uploads a day, so one account cannot fill the queues or the bucket for the others.
+- **API keys** for a seller's own scripts, with read and write scopes, and the reference at `/docs`.
 - **Live progress.** Status and progress reach the browser over Socket.IO, while `GET /jobs/:id`
   stays the source of truth a client reconciles with after a reconnect.
 
@@ -36,6 +47,15 @@ nothing.
 | An import killed mid-file resumes rather than restarts    | `SIGKILL` while a batch is held on a row lock (A14)               |
 | The same file submitted twice imports once                | Two submits, one key, one catalog (A15)                           |
 | One request id finds everything it caused, in both logs   | A job fails, is re-driven; both processes' logs read back (A28)   |
+| A model's answer is checked before anything is written    | Cut-off JSON and a category outside the list (A19)                |
+| A provider's rate limit slows only the jobs that call it  | AI jobs limited to 1 a second; other jobs run at once (A29)       |
+| A busy AI provider slows the queue and fails no job       | A 429 on a one-attempt job: the queue waits, the job runs (A20)   |
+| Enriching an unchanged product again costs nothing        | A second run on the same text asks the model nothing (A21)        |
+| A pipeline writes each of its batches once                | The import fails after writing them; the retry writes none (A23)  |
+| A pipeline's summary job survives a crash                 | API down and worker killed around the last batch (A24)            |
+| A failed batch does not fail its pipeline                 | One batch dead-letters; the pipeline ends with errors (A22)       |
+| A revoked API key stops working on the next request       | Revoke, then use it at once, same process (A25)                   |
+| An API key's secret is in no row and no log line          | Every text column of every table, both logs (A26)                 |
 
 The full list, with the SQL each test checks, is §14 of the
 [technical specification](docs/TECH_SPEC.md#14-verification-plan).
@@ -49,7 +69,9 @@ client ──HTTP──► API ──► Postgres: the Job and its Outbox row, i
                            │
                            ▼
                         worker ──► Postgres: status, progress, products
-                           │   └─► S3: reads uploads, writes error reports
+                           │   ├─► S3: reads uploads; writes error reports and product images
+                           │   ├─► the web: seller image URLs, through the guard (public only)
+                           │   └─► the language model: Claude, or a built-in fake
                            ▼
 client ◄─Socket.IO─ API ◄─Redis pub/sub─ job.updated
 ```
@@ -61,7 +83,7 @@ given up on matches no rows.
 ## Stack
 
 NestJS 12 (ESM) · TypeScript · Prisma 7 · PostgreSQL 17 · Redis 7 and BullMQ · AWS S3 · Socket.IO ·
-Zod · Vitest · GitHub Actions
+Zod · Claude API · Vitest · GitHub Actions
 
 ## Run it locally
 
@@ -85,6 +107,30 @@ Set `METRICS_PORT` on either process to have it serve Prometheus metrics on that
 Behind a reverse proxy, set `TRUST_PROXY` to it, or every client shares the rate limits of the
 proxy's address ([§15.2](docs/TECH_SPEC.md#152-phase-8--written-2026-11-12)).
 
+To make an account an admin — needed for `GET /admin/api-keys` and `POST /admin/api-keys/revoke` —
+register it, then run the line below and log in again; the role reaches the token at login.
+
+```bash
+echo "UPDATE \"User\" SET role = 'ADMIN' WHERE email = 'you@example.com';" | npx prisma db execute --stdin
+```
+
+## A real model for AI enrichment
+
+Enrichment uses the fake until you switch it on in `.env`:
+
+```bash
+LLM_PROVIDER=claude
+LLM_MODEL=claude-sonnet-5-5       # or claude-haiku-5-5, claude-opus-5-5
+ANTHROPIC_API_KEY=...             # from console.anthropic.com; the worker reads it
+```
+
+Every request is billed to that key: a batch of 20 products cost $0.013 with Sonnet, measured, so a
+full store of 5 000 costs about $3.20 with Sonnet and $0.16 with Haiku. Set a spend limit on the key's account in the Anthropic Console. Nothing yet limits
+what one account of Relay's spends on AI, so a public deployment should not get a key until it does
+([D33](docs/TECH_SPEC.md#16-open-decisions-register)). `npm run test:live` checks the key and the
+setup: it asks the real model about three products, then runs a pipeline of 24 through the API and a
+worker, so it needs the stack running, as the assertions do. It costs about two cents.
+
 ## Tests
 
 | Tier        | Command                    | What it covers                                                          |
@@ -93,7 +139,44 @@ proxy's address ([§15.2](docs/TECH_SPEC.md#152-phase-8--written-2026-11-12)).
 | Integration | `npm run test:integration` | The HTTP contract and the handlers, against real Postgres, Redis and S3 |
 | Assertions  | `npm run test:assertions`  | The guarantees above, with real API and worker processes; ~16 minutes   |
 
-CI runs all three on every pull request.
+CI runs all three on every pull request. They always use the fake model, whatever `.env` says.
+Set `RELAY_WORKER_CPUSET=0,1` to run the assertions' workers in the load box's image on two pinned
+cores, as a small server would; build it first with `docker compose -f load/compose.yml build api`.
+`npm run test:live` is the one that calls the real one, and only by hand.
+
+## Load tests
+
+The load tests run against _the box_: the API, two workers and Redis pinned to two cores and 4 GB,
+as on a small VPS, in a Docker project of its own with its own database
+([§15.3](docs/TECH_SPEC.md#153-phase-10--written-2026-11-26)).
+
+```bash
+load/run.sh sustained    # 50 submits a second for 10 minutes
+load/run.sh burst        # 2 000 at once
+load/run.sh kill         # sustained, with a worker killed at minute 5
+load/run.sh starvation   # slow jobs, then fast ones behind them
+```
+
+Each run starts a fresh box, seeds accounts with API keys, runs the scenario with k6, waits for
+every job to finish and checks the targets; it exits non-zero when one is missed. The numbers land
+in `load/results/`, with the commit they measured; the runs behind §15.3's results are kept in
+`load/reports/`. To find the highest rate the box holds, try rising rates, two minutes each, until
+one misses a target:
+
+```bash
+load/ceiling.sh 50 75 100 125
+WORKER_CONCURRENCY=20 load/ceiling.sh 100 150 200   # with more of the workers' slots
+```
+
+To use the box by hand:
+
+```bash
+docker compose -f load/compose.yml up -d --build --wait   # build the image, migrate, start
+docker compose -f load/compose.yml run --rm seed          # 100 accounts with API keys
+docker compose -f load/compose.yml down -v                # throw it all away
+```
+
+The box's API answers on port 3100 and its Postgres on 5433.
 
 ## Documentation
 
@@ -101,6 +184,9 @@ CI runs all three on every pull request.
   state machine, the reliability rules, and every decision with its trade-offs.
 - [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md): the milestones and where each one
   stands.
+- **The API reference** is served by the API itself, at `/docs` (`http://localhost:3000/docs`
+  locally), with the OpenAPI document at `/docs/openapi.json`. It covers signing in with a session
+  or an API key, and every route a client calls.
 
 ## License
 

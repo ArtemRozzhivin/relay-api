@@ -20,12 +20,14 @@ import {
   mintUploadKey,
 } from '../../src/storage/object-keys.js';
 import { ProductsModule } from '../../src/products/products.module.js';
-import { ImportCsvJobHandler } from '../../src/jobs/handlers/import-csv.handler.js';
-import { JobCancelledError } from '../../src/jobs/job-handler.js';
+import { PRODUCTS_PER_ACCOUNT } from '../../src/products/products.service.js';
+import { ImportCsvJobHandler } from '../../src/jobs/handlers/import-csv/import-csv.handler.js';
+import { JobCancelledError } from '../../src/jobs/engine/job-handler.js';
 import type { Prisma } from '../../src/generated/prisma/client.js';
-import { recordingContext } from '../../src/jobs/job-context.fixture.js';
+import { recordingContext } from '../../src/jobs/engine/job-context.fixture.js';
 import { TerminalJobError } from '../../src/common/errors/app-error.js';
 import { postUploadForm } from '../support/upload-form.js';
+import { hashEnrichmentInput } from '../../src/enrichment/enrichment-input.js';
 import {
   createTestModule,
   createThrowawayUser,
@@ -65,7 +67,11 @@ describe('the import.csv handler', () => {
   const run = (
     userId: string,
     key: string,
-    options: { stopAfterChecks?: number; checkpoint?: Prisma.JsonValue } = {},
+    options: {
+      stopAfterChecks?: number;
+      checkpoint?: Prisma.JsonValue;
+      pipelineId?: string;
+    } = {},
   ) => {
     const recorded = recordingContext({ userId, client: prisma, ...options });
 
@@ -521,6 +527,204 @@ describe('the import.csv handler', () => {
       expect(again.lines).toContain(
         'checkpoint unreadable; importing from the top',
       );
+    });
+  });
+
+  // §6.3e: an import that belongs to a pipeline ends by handing its products
+  // on, as batches of the stages each still needs.
+  // D32: the store's images never expire, so the store itself is bounded.
+  describe("past the store's limit", () => {
+    const OVER =
+      "The store already holds the most products it can (5000); this row's sku would be another";
+
+    it('updates what the store has, imports new rows while there is room, and reports the rest by line', async () => {
+      const userId = await store();
+
+      await prisma.product.createMany({
+        data: Array.from({ length: PRODUCTS_PER_ACCOUNT - 2 }, (_, n) => ({
+          userId,
+          sku: n === 0 ? 'KNOWN' : `HELD-${n}`,
+          name: 'Held',
+          priceCents: 100,
+          currency: 'EUR',
+        })),
+      });
+
+      const key = await upload(
+        userId,
+        [
+          'sku,name,price,currency',
+          'N-1,New one,1,EUR',
+          'BAD,,x,EUR',
+          'N-2,New two,1,EUR',
+          'KNOWN,Renamed,1,EUR',
+          'N-3,New three,1,EUR',
+          'N-4,New four,1,EUR',
+        ].join('\n'),
+      );
+
+      expect(await run(userId, key).result).toMatchObject({
+        rows: 6,
+        imported: 3,
+        invalid: 3,
+        invalidSamples: [
+          { line: 3, reason: expect.stringMatching(/^name:/) },
+          { line: 6, reason: OVER },
+          { line: 7, reason: OVER },
+        ],
+      });
+      expect(
+        await prisma.product.findFirst({ where: { userId, sku: 'KNOWN' } }),
+      ).toMatchObject({ name: 'Renamed' });
+
+      // In the file's order, the invalid row and the refused ones together.
+      expect(
+        (await reportOf(userId))?.rows.map(({ line, sku, reason }) => ({
+          line,
+          sku,
+          over: reason === OVER,
+        })),
+      ).toEqual([
+        { line: '3', sku: 'BAD', over: false },
+        { line: '6', sku: 'N-3', over: true },
+        { line: '7', sku: 'N-4', over: true },
+      ]);
+    });
+
+    it('carries the count of refused rows across a resume', async () => {
+      const userId = await store();
+
+      // One place left, and the file's second half already in the store: the
+      // resumed attempt refuses nothing, so only what the first attempt
+      // recorded can tell the report to look for refused rows.
+      await prisma.product.createMany({
+        data: Array.from({ length: PRODUCTS_PER_ACCOUNT - 1 }, (_, n) => ({
+          userId,
+          sku: n < 500 ? `SKU-${500 + n}` : `HELD-${n}`,
+          name: 'Held',
+          priceCents: 100,
+          currency: 'EUR',
+        })),
+      });
+
+      const key = await upload(userId, rowsOf(1000));
+      // Stopped after its first batch, which takes the last place.
+      const first = run(userId, key, { stopAfterChecks: 0 });
+
+      await expect(first.result).rejects.toBeInstanceOf(JobCancelledError);
+
+      const again = run(userId, key, {
+        checkpoint: first.checkpoints.at(-1) as Prisma.JsonValue,
+      });
+
+      expect(await again.result).toMatchObject({ imported: 501, invalid: 499 });
+      expect((await reportOf(userId))?.rows).toHaveLength(499);
+    });
+  });
+
+  describe('in a pipeline', () => {
+    const PIPELINE = 'a-pipeline';
+
+    it('fans out the products of its valid rows, in file order, each once, to the stages they need', async () => {
+      const userId = await store();
+
+      // Enriched already for the text the file gives it again.
+      await prisma.product.create({
+        data: {
+          userId,
+          sku: 'C-3',
+          name: 'Desk',
+          priceCents: 100,
+          currency: 'EUR',
+          enrichmentStatus: 'READY',
+          category: 'home',
+          enrichmentInputHash: hashEnrichmentInput({
+            name: 'Desk',
+            description: null,
+          }),
+        },
+      });
+
+      const key = await upload(
+        userId,
+        [
+          'sku,name,price,currency,imageUrl',
+          'B-1,Lamp,1,EUR,https://shop.example/b.jpg',
+          'A-2,Chair,1,EUR,',
+          'BAD,,x,EUR,',
+          'C-3,Desk,1,EUR,',
+          'B-1,Lamp,1,EUR,https://shop.example/b.jpg',
+        ].join('\n'),
+      );
+
+      const { result, fannedOut } = run(userId, key, { pipelineId: PIPELINE });
+
+      expect(await result).toMatchObject({ imported: 3, invalid: 1 });
+      expect(fannedOut).toEqual([
+        [
+          {
+            stage: 'enrich',
+            type: 'ai.enrich',
+            payload: { skus: ['B-1', 'A-2'] },
+          },
+          {
+            stage: 'images',
+            type: 'image.process',
+            payload: { skus: ['B-1'] },
+          },
+        ],
+      ]);
+    });
+
+    it('fans out the rows before its checkpoint too, when it resumes', async () => {
+      const userId = await store();
+      const key = await upload(userId, rowsOf(1200));
+      const first = run(userId, key, {
+        pipelineId: PIPELINE,
+        stopAfterChecks: 1,
+      });
+
+      await expect(first.result).rejects.toBeInstanceOf(JobCancelledError);
+      expect(first.fannedOut).toEqual([]);
+
+      const again = run(userId, key, {
+        pipelineId: PIPELINE,
+        checkpoint: first.checkpoints.at(-1) as Prisma.JsonValue,
+      });
+
+      await again.result;
+
+      const skus = again.fannedOut
+        .flat()
+        .flatMap(({ payload }) => ('skus' in payload ? payload.skus : []));
+
+      expect(skus).toHaveLength(1200);
+      expect(skus.slice(0, 2)).toEqual(['SKU-0', 'SKU-1']);
+      expect(skus.at(-1)).toBe('SKU-1199');
+    });
+
+    // A file of one partial batch: the loop never reaches a boundary to look
+    // for the request, so only the look before the fan-out sees it.
+    it('fans out nothing when asked to stop during its last batch', async () => {
+      const userId = await store();
+      const key = await upload(userId, rowsOf(300));
+      const { result, fannedOut } = run(userId, key, {
+        pipelineId: PIPELINE,
+        stopAfterChecks: 0,
+      });
+
+      await expect(result).rejects.toBeInstanceOf(JobCancelledError);
+      expect(fannedOut).toEqual([]);
+    });
+
+    it('fans out nothing when it belongs to no pipeline', async () => {
+      const userId = await store();
+      const key = await upload(userId, rowsOf(3));
+      const { result, fannedOut } = run(userId, key);
+
+      await result;
+
+      expect(fannedOut).toEqual([]);
     });
   });
 });

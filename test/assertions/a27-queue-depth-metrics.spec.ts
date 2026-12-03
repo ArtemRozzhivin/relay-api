@@ -141,9 +141,7 @@ describe('A27 · queue depth rises and drains, as /metrics shows it', () => {
     );
   });
 
-  it("labels each process's own runtime metrics with its role", async () => {
-    const lag = 'nodejs_eventloop_lag_seconds';
-
+  const workerServing = async () => {
     startWorker();
     await harness.waitUntil(
       async () =>
@@ -152,6 +150,12 @@ describe('A27 · queue depth rises and drains, as /metrics shows it', () => {
           : undefined,
       { timeoutMs: 30_000, label: "the worker's metrics port" },
     );
+  };
+
+  it("labels each process's own runtime metrics with its role", async () => {
+    const lag = 'nodejs_eventloop_lag_seconds';
+
+    await workerServing();
 
     expect(
       samples(await scrape(apiMetrics), lag, { role: 'api' }),
@@ -159,5 +163,27 @@ describe('A27 · queue depth rises and drains, as /metrics shows it', () => {
     expect(
       samples(await scrape(workerMetrics), lag, { role: 'worker' }),
     ).toHaveLength(1);
+  });
+
+  // Each process holds a pool of its own, so each must report it: the
+  // workers' pools are not in the API's numbers. Only the series are checked,
+  // not their values: pg closes idle connections after 10 s.
+  it('reports each process its own database pool', async () => {
+    await workerServing();
+
+    for (const [url, role] of [
+      [apiMetrics, 'api'],
+      [workerMetrics, 'worker'],
+    ] as const) {
+      const text = await scrape(url);
+
+      for (const state of ['busy', 'idle']) {
+        expect(
+          samples(text, 'relay_db_pool_connections', { role, state }),
+        ).toHaveLength(1);
+      }
+
+      expect(samples(text, 'relay_db_pool_waiting', { role })).toHaveLength(1);
+    }
   });
 });

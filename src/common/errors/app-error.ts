@@ -63,6 +63,17 @@ export class IdempotencyKeyRequiredError extends AppError {
   }
 }
 
+export class IdempotencyKeyReservedError extends AppError {
+  readonly kind = 'VALIDATION' as const;
+  readonly code = 'IDEMPOTENCY_KEY_RESERVED';
+
+  constructor(prefix: string) {
+    super(
+      `An Idempotency-Key may not begin with "${prefix}", which the keys of a pipeline's own jobs use`,
+    );
+  }
+}
+
 // 422, not 409: the request is well-formed and nothing is in the way of it —
 // it is unprocessable as what it claims to be, a retry, because the body
 // differs from the one the key was first used with (D28).
@@ -85,6 +96,51 @@ export class ErrorReportNotFoundError extends AppError {
     super(
       'This job has no error report: it has not finished, every row was valid, or the report has expired',
     );
+  }
+}
+
+export class PipelineNotFoundError extends AppError {
+  readonly kind = 'NOT_FOUND' as const;
+  readonly code = 'PIPELINE_NOT_FOUND';
+
+  constructor() {
+    super('Pipeline not found');
+  }
+}
+
+export class ApiKeysDisabledError extends AppError {
+  readonly kind = 'FORBIDDEN' as const;
+  readonly code = 'API_KEYS_DISABLED';
+
+  constructor() {
+    super('API keys are turned off on this server');
+  }
+}
+
+export class ApiKeyNotAllowedError extends AppError {
+  readonly kind = 'FORBIDDEN' as const;
+  readonly code = 'API_KEY_NOT_ALLOWED';
+
+  constructor() {
+    super('An API key cannot be used here; sign in instead');
+  }
+}
+
+export class ApiKeyScopeMissingError extends AppError {
+  readonly kind = 'FORBIDDEN' as const;
+  readonly code = 'API_KEY_SCOPE_MISSING';
+
+  constructor(scope: string) {
+    super(`This API key does not have the ${scope} scope`);
+  }
+}
+
+export class ApiKeyNotFoundError extends AppError {
+  readonly kind = 'NOT_FOUND' as const;
+  readonly code = 'API_KEY_NOT_FOUND';
+
+  constructor() {
+    super('API key not found');
   }
 }
 
@@ -147,6 +203,19 @@ export class JobAlreadyFinishedError extends AppError {
   }
 }
 
+// A conflict with the job's role, not its state: a pipeline is finished by its
+// one summary job, and nothing would ever write a second.
+export class JobNotCancellableError extends AppError {
+  readonly kind = 'CONFLICT' as const;
+  readonly code = 'JOB_NOT_CANCELLABLE';
+
+  constructor() {
+    super(
+      "A pipeline's summary job finishes the pipeline; it cannot be cancelled",
+    );
+  }
+}
+
 // 429, as a rate limit is: nothing is wrong with the request, and the same one
 // succeeds later. But no Retry-After — the place frees when one of the
 // account's jobs finishes, and only the jobs know when that is.
@@ -157,6 +226,28 @@ export class TooManyUnfinishedJobsError extends AppError {
   constructor(type: string, cap: number) {
     super(
       `At most ${cap} ${type} jobs can be unfinished at once; send this one when one of them finishes`,
+    );
+  }
+}
+
+// 429 like a cap on jobs, and for the same reason no Retry-After: the place
+// frees when the running pipeline finishes.
+export class TooManyRunningPipelinesError extends AppError {
+  readonly kind = 'LIMIT_REACHED' as const;
+  readonly code = 'TOO_MANY_RUNNING_PIPELINES';
+
+  constructor() {
+    super('One pipeline can run at a time; start the next when it finishes');
+  }
+}
+
+export class TooManyApiKeysError extends AppError {
+  readonly kind = 'LIMIT_REACHED' as const;
+  readonly code = 'TOO_MANY_API_KEYS';
+
+  constructor(max: number) {
+    super(
+      `At most ${max} API keys can be unrevoked at once; revoke one to make another`,
     );
   }
 }

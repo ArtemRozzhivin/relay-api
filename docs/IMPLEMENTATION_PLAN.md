@@ -27,9 +27,10 @@ in a runnable, demonstrable state.
 - [x] **PA** · Handler registry, progress, cancellation
 - [x] **PB** · Object storage, `Product` domain, `import.csv`
 - [x] **PC** · `image.process`
-- [ ] **PD** · `ai.enrich`
-- [ ] **PE** · Pipeline fan-out
-- [ ] **PF** · API keys and public docs
+- [x] **PD** · `ai.enrich`
+- [x] **PE** · Pipeline fan-out
+- [x] **PF** · API keys and public docs
+- [ ] **PJ** · A real model for `ai.enrich`
 - [ ] **PH** · Presentation — README, diagram, demo
 - [ ] **PI** · Billing
 
@@ -39,7 +40,7 @@ M1–M11 are the engine; PA–PI are the product built on it. They are lettered,
 because **they do not run in numeric order**:
 
 ```
-M7 ✓ → M9 ✓ → PA ✓ → PB ✓ → PC ✓ → M8 ✓ → PD → PE → PF → M10 → M11 → PH → PI
+M7 ✓ → M9 ✓ → PA ✓ → PB ✓ → PC ✓ → M8 ✓ → PD ✓ → PE ✓ → PF ✓ → PJ → M10 → M11 → PH → PI
 ```
 
 M9 comes before PA because PA–PE add roughly twenty acceptance criteria and the suite already
@@ -508,32 +509,54 @@ Each step is motivated by the failure of the one before it.
 
 ### Tasks
 
-- [ ] **10.1 · Fix numeric targets first** — p95 submit latency, throughput, max queue depth, drain time.
+- [x] **10.1 · Fix numeric targets first** — p95 submit latency, throughput, max queue depth, drain time.
+  Written in §15.3 with the box they hold on and the four scenarios they are measured in.
   ```
   _A target chosen after seeing the result is not a target._
   ```
-- [ ] **10.2 · k6 scenarios** — sustained submit, burst, and a mixed job-type profile.
+- [x] **10.2a · The box** (§15.3) — the API, two workers and Redis on two pinned cores and 4 GB,
+  Postgres apart, from 11.1's Dockerfile, built here so what is measured is what ships; 100
+  accounts seeded with API keys.
+- [x] **10.2b · k6 scenarios** — sustained submit, burst, and a mixed job-type profile, on the box.
+  `load/run.sh <scenario>` runs one on a fresh box; k6 and `load/collect.mjs` check the targets.
+  Tried at reduced load only.
   ```
   _Different shapes expose different bottlenecks._
   ```
-- [ ] **10.3 · Run A9** — kill a worker mid-run under sustained load; A2 and A3 must still hold.
+- [x] **10.3 · Run A9** — kill a worker mid-run under sustained load; A2 and A3 must still hold.
+  Held at full size: 30 001 jobs all ended, 6 000 side effects for 6 000 charges, 3 jobs retried.
+  The four runs and every target's measurement are in §15.3's results.
   ```
   _Correctness claims are unproven until they are contended._
   ```
-- [ ] **10.4 · Scale to ≥2 worker instances**; confirm no job is processed twice.
+- [x] **10.4 · Scale to ≥2 worker instances**; confirm no job is processed twice. Two workers in
+  every run: across 62 402 jobs none was claimed twice, the kill's 3 retries aside.
   ```
   _Single-worker runs cannot detect a broken claim guard._
   ```
-- [ ] **10.5 · Observe connection-pool behaviour** and queue backpressure.
+- [x] **10.5a · Observe connection-pool behaviour: the tooling.** Each process reports its pool,
+  sized by `DATABASE_POOL_MAX`; k6 samples them; `load/ceiling.sh` steps the rate up. The full runs
+  left the box mostly idle at 50 a second, so the ceiling is the rate at which a target breaks;
+  the method is in §15.3, written before its runs.
+- [x] **10.5b · The ceiling and queue backpressure** — both sweeps of §15.3's _The ceiling_, and
+  where the excess goes past it. 100 a second as built, the workers' slots the limit; 300 with 20
+  slots a worker, the API's one process the limit. Past it the excess waits in the queue or slows
+  the submit, and nothing is lost; D34, refusing work on a deep backlog, is deferred.
   ```
   _Pool exhaustion is the usual first ceiling._
   ```
-- [ ] **10.6 · Resolve D6a** (queue split) from measurements, and repeat **D10**'s (decided in PC on a
-  12-core machine) on the target host.
+- [x] **10.6a · Resolve D6a** (queue split) from measurements. Measured: `CHARGE` waited p95 92.9 s
+  behind slow `MOCK` jobs, over the 5 s trigger. Not split, by the owner's call: those are the
+  test types, and the API does not change in phase 10. Reopened when a real type (images,
+  imports) is measured waiting behind another (§8.1).
+- [x] **10.6b · Repeat D10** (decided in PC on a 12-core machine) on the target host: A18 with the
+  worker on the box's two cores. Three runs: no stall or retry, the event loop at most 48 ms late;
+  concurrency 5 holds. `RELAY_WORKER_CPUSET` runs an assertion's worker that way.
   ```
   _Both triggers are defined as measurements, not opinions._
   ```
-- [ ] **10.7 · Prune published `Outbox` rows.** The relay's query stays fast — the partial index
+- [ ] **10.7 · Prune published `Outbox` rows.** _Deferred 2026-12-01: a code change, and phase 10
+  changes no code for now; picked up later._ The relay's query stays fast — the partial index
   `Outbox_pending_idx` holds only unpublished rows — but published rows are never deleted, so the
   table itself grows for the life of the system.
   ```
@@ -543,9 +566,10 @@ Each step is motivated by the failure of the one before it.
 
 ### Done when
 
-- [ ] The targets from 10.1 are met, or the gap is documented
-- [ ] **A9 passes**
-- [ ] D6a is closed and D10 re-measured on the target host, with numbers attached
+- [x] The targets from 10.1 are met, or the gap is documented — every one met but D6a, documented
+- [x] **A9 passes**
+- [x] D6a is closed and D10 re-measured on the target host, with numbers attached — D6a measured
+  and not split (§8.1); D10 holds on two cores
 
 ---
 
@@ -557,6 +581,7 @@ Each step is motivated by the failure of the one before it.
 ### Tasks
 
 - [ ] **11.1 · Multi-stage Dockerfile**, non-root user, config from the environment only.
+  Built in M10 (10.2a), for the box the load runs on; here it ships.
   ```
   _One image runs in any environment; nothing baked in._
   ```
@@ -568,7 +593,9 @@ Each step is motivated by the failure of the one before it.
   ```
   _A reverse proxy without the certificate ceremony._
   ```
-- [ ] **11.4 · API + worker via compose** on the box; managed Postgres; restart policies.
+- [ ] **11.4 · API + worker via compose** on the box; managed Postgres; restart policies. Redis
+  runs on the box too, beside them, as M10's load test assumed: it holds no work Postgres does not
+  (a lost queue entry is dead-lettered by the sweep and re-driven), so it needs no managed backups.
   ```
   _Self-hosting the app keeps ops in scope; a managed DB owns durability and backups._
   ```
@@ -590,6 +617,16 @@ Each step is motivated by the failure of the one before it.
   _Without ListBucket a missing key answers 403, and a submit naming an expired upload fails
   with a 500. Without CORS a browser's presigned POST is refused, though every script and test
   passes._
+  ```
+- [ ] **11.9 · Decide what the deployed worker may spend on AI** (D33) — a daily AI budget per
+  account, counted from the cost each job records, before it gets a key; or it stays on the fake.
+  ```
+  _A key on a public server with no per-account limit lets any sign-up spend the owner's money._
+  ```
+- [ ] **11.10 · Run A18 once on the VPS** — image batches on the real host's cores, where M10's box
+  only stood in for them (D10, §15.3).
+  ```
+  _Two pinned cores in a laptop's VM are a model of a 2-vCPU server, not one._
   ```
 
 ### Done when
@@ -798,39 +835,52 @@ of failing jobs.
 
 ### Tasks
 
-- [ ] **D.1 ·** `LlmProvider` **interface** + `FakeLlmProvider` — deterministic, no API key, and
-  able to simulate 429s and malformed JSON on demand.
+- [x] **D.1 ·** `LlmProvider` **interface** + `FakeLlmProvider` — deterministic, no API key, and
+  able to simulate 429s and malformed JSON on demand. A directive in a product's name asks for
+  each failure (§6.3d), so a test that runs real processes can ask for one through an import.
   ```
   _The fake is not a stand-in for the real one; it is the only way to test the failure paths the
   real one produces rarely and expensively._
   ```
-- [ ] **D.2 · A separate** `relay-ai` **queue with a** `limiter` **(resolves D6a)** and low
-  concurrency.
+- [x] **D.2 · A separate** `relay-ai` **queue with a** `limiter` **(resolves D6a)** and low
+  concurrency. The outbox row records each job's queue, and everything that reads an entry reads
+  it there; one processor class per queue, sharing the logic. A29 proves the limit slows only
+  `ai.enrich`.
   ```
   _A BullMQ limiter is per-queue, so the rate limit itself forces the split — not a starvation
   measurement, which is what D6a was waiting for._
   ```
-- [ ] **D.3 · Zod-validate every item** — one corrective retry, then
-  `enrichmentStatus = 'failed'`; a category outside the enum is rejected.
+- [x] **D.3 · Zod-validate every item** — one corrective retry, then
+  `enrichmentStatus = 'failed'`; a category outside the enum is rejected. Built before D.2, which
+  needs a job to carry. `category` is a Postgres enum, and the write is conditional on the text
+  the model was given — D.5's second half.
   ```
   _A hallucinated category is indistinguishable from a valid one until something checks. This is
   the lesson of the phase._
   ```
-- [ ] **D.4 · Honour 429s** — `worker.rateLimit(ms)` + `RateLimitError`, using `Retry-After`.
+- [x] **D.4 · Honour 429s** — `queue.rateLimit(ms)` + `RateLimitError`, using `Retry-After`.
+  `worker.rateLimit` is deprecated in BullMQ 6. The handler throws `JobRateLimitedError`; the
+  processor pauses the queue and hands the attempt back uncounted. A20 proves the queue waits as
+  long as the provider asked, and no longer: handed back without its own pause, a job waits out
+  the rest of the limiter's window, up to 30 s.
   ```
   _Backpressure, not failure: the job has not failed, the provider is busy._
   ```
-- [ ] **D.5 ·** `enrichmentInputHash` **skip** + conditional update on write.
+- [x] **D.5 ·** `enrichmentInputHash` **skip** + conditional update on write. A `FAILED` product
+  is asked again. The first reply's answers are recorded before the corrective request, so a 429
+  on it costs only the rest. A21 counts the model requests in the worker's log.
   ```
   _Re-running must cost nothing for unchanged products, and must never overwrite newer data._
   ```
-- [ ] **D.6 · Track** `tokensIn`, `tokensOut`, `estimatedCostUsd` per job.
+- [x] **D.6 · Track** `tokensIn`, `tokensOut`, `estimatedCostUsd` per job, and add A21's cost
+  check. Columns of the job, added to as each reply arrives by whichever attempt made it, and
+  shown as `modelUsage`; the provider declares its price.
 
 ### Done when
 
-- [ ] **A19 passes** — malformed or out-of-schema output never reaches the database
-- [ ] **A20 passes** — simulated 429s slow the queue; no job fails because of one
-- [ ] **A21 passes** — re-running enrichment on unchanged products issues zero provider calls
+- [x] **A19 passes** — malformed or out-of-schema output never reaches the database
+- [x] **A20 passes** — simulated 429s slow the queue; no job fails because of one
+- [x] **A21 passes** — re-running enrichment on unchanged products issues zero provider calls
 
 ---
 
@@ -842,27 +892,39 @@ partial failure as a first-class outcome.
 
 ### Tasks
 
-- [ ] **E.1 ·** `Pipeline` **model** with a `pendingChildren` counter and aggregate counts.
-- [ ] **E.2 · Children are our own rows** (D24), each with a **server-minted deterministic**
+- [x] **E.1 ·** `Pipeline` **model** with a `pendingChildren` counter and aggregate counts.
+  Specified first (§4.9, §6.3e): how a pipeline starts, what its import fans out into, and
+  when it finishes. `Job` gains `pipelineId` and `pendingInPipeline`, the flag that lets each
+  job take one off the counter once.
+- [x] **E.2 · Children are our own rows** (D24), each with a **server-minted deterministic**
   idempotency key `pipeline:<id>:<stage>:<batch>` (D23), enqueued through the outbox.
+  `POST /pipelines` writes the pipeline and its import; the import ends by fanning out the
+  products its file names into the batches they need, in one transaction. A23 fails the import
+  after its fan-out and proves the retry writes nothing twice.
   ```
   _`FlowProducer` would make Redis a second source of truth for pipeline structure and its
   children would bypass the outbox. Minting the key server-side also means
   `UNIQUE (userId, idempotencyKey)` makes the fan-out itself idempotent, for free._
   ```
-- [ ] **E.3 · The parent is enqueued by the transaction that takes** `pendingChildren` **to zero.**
+- [x] **E.3 · The parent is written, with its outbox row, by the transaction that takes**
+  `pendingChildren` **to zero.**
+  Every finish of a pipeline's job leaves its place in its own transaction; the one that reaches
+  zero writes `pipeline.finalize`, which sets the status and summary once. A24 stops both
+  processes around the last batch's commit and proves the relay still delivers the parent.
   ```
   _Parent-runs-when-children-finish becomes a conditional UPDATE on a counter — the idiom the
   whole engine already uses — and the parent's outbox row is written in that same transaction._
   ```
-- [ ] **E.4 · Child-failure policy** — a failed batch does not fail the pipeline; the pipeline ends
+- [x] **E.4 · Child-failure policy** — a failed batch does not fail the pipeline; the pipeline ends
   `completed_with_errors` (on `Pipeline`, never on `Job` — D22) and the batch stays re-drivable.
+  Built by E.3's status rule; E.4 proves it. A22 takes the model down for one batch
+  (`[llm:down]`), which dead-letters while its siblings succeed, then re-drives it.
 
 ### Done when
 
-- [ ] **A22 passes** — a failed child leaves the pipeline `completed_with_errors`, not failed
-- [ ] **A23 passes** — replaying the fan-out cannot create a second row for any batch
-- [ ] **A24 passes** — a crash between the last child committing and the parent being enqueued is
+- [x] **A22 passes** — a failed child leaves the pipeline `completed_with_errors`, not failed
+- [x] **A23 passes** — replaying the fan-out cannot create a second row for any batch
+- [x] **A24 passes** — a crash between the last child committing and the parent being enqueued is
   recovered by the outbox relay
 
 ---
@@ -874,18 +936,59 @@ partial failure as a first-class outcome.
 
 ### Tasks
 
-- [ ] **F.1 ·** `ApiKey` **model** — `prefix` shown in the UI, SHA-256 `hash`, `scopes`,
-  `lastUsedAt`, `revokedAt`. The secret is displayed once and never stored.
+- [x] **F.1 ·** `ApiKey` **model** — `prefix` shown in the UI, SHA-256 `hash`, `scopes`,
+  `lastUsedAt`, `revokedAt`. The secret is displayed once and never stored. Specified first
+  (§4.10, §6.3f); `POST /api-keys`, `GET /api-keys` and `POST /api-keys/:id/revoke`, one
+  unrevoked key per account. The operator's control: `GET /admin/api-keys`,
+  `POST /admin/api-keys/revoke` for every key or one seller's, and `API_KEYS_ENABLED` to turn keys
+  off. Using a key is F.2.
   ```
   _Hash, not encrypt: nothing ever needs to read the key back, only to compare it._
   ```
-- [ ] **F.2 ·** `ApiKeyGuard` **beside** `JwtAuthGuard` — either satisfies a job endpoint.
-- [ ] **F.3 · Swagger** for the public surface, documenting api-key auth.
+- [x] **F.2 ·** `ApiKeyGuard` **beside** `JwtAuthGuard` — either satisfies a job endpoint.
+  Each passes the other's credential on. A key reaches the jobs, pipelines, uploads and products
+  controllers, `read` for a `GET` and `write` for the rest, and nothing for a person; it is looked
+  up on every request, so a revoke needs no restart (A25), and its secret is in no row or log
+  (A26).
+- [x] **F.3 · Swagger** for the public surface, documenting api-key auth. `/docs` and
+  `/docs/openapi.json`, drawn from the routes' Zod schemas; the answers' own schemas are checked
+  against every public route's real answer in a test, so the reference cannot drift (§6.5).
 
 ### Done when
 
-- [ ] **A25 passes** — a revoked key is refused, and revocation takes effect without a restart
-- [ ] **A26 passes** — the plaintext key appears in no row and no log line
+- [x] **A25 passes** — a revoked key is refused, and revocation takes effect without a restart
+- [x] **A26 passes** — the plaintext key appears in no row and no log line
+
+---
+
+# PJ · A real model for `ai.enrich`
+
+**Goal:** a product's category and tags can come from a real model, so the demo shows real
+answers. Added 2026-11-26, ahead of M10: PD left the provider open and PI was its only home,
+after the demo (D33).
+**Spec:** §6.3d, §11, D33 · _Consumes: D33._
+
+### Tasks
+
+- [x] **J.1 ·** `ClaudeLlmProvider` behind `LlmProvider`, chosen by `LLM_PROVIDER` (`fake` by
+  default and in every test tier), `LLM_MODEL` (Sonnet 5.5 by default) and the worker's
+  `ANTHROPIC_API_KEY`. The reply held to a JSON schema and checked as before; a refusal fails
+  the batch's products with its reason; a 429 with `Retry-After` pauses the queue, and the SDK
+  retries nothing. The enrichment version raised, so every product is asked again.
+  ```
+  _The fake stays the default: no test, and no developer without a key, pays for a request._
+  ```
+- [x] **J.2 · Asked for real** — `npm run test:live` passes with a real key, and a pipeline run by
+  the worker with `LLM_PROVIDER=claude` enriches a small catalog; the measured cost of a batch
+  replaces the estimate in D33 and the README.
+  ```
+  _24 products, 2 batches, every category as expected: $0.017 on Sonnet 5.5, 6.5 s for 20._
+  ```
+
+### Done when
+
+- [x] A real model categorizes an imported catalog, end to end, with its cost on each job
+- [x] No test tier can reach the real model, whatever `.env` says
 
 ---
 
@@ -920,9 +1023,47 @@ Shape only, so the earlier phases leave room for it:
   a retried batch cannot consume twice
 - [ ] Count limits checked inside a transaction; a downgrade **disables** surplus resources and
   never deletes them
+- [ ] **AI spend per account.** Until this phase nothing limits it: the AI queue's 20 jobs a minute
+  bound every account together, so one account can use all of it. Each job already records what
+  its requests cost (`modelUsage`, D.6), which is what a plan's AI limit counts. Decided
+  2026-11-24 to wait for billing rather than add an interim cap; revised 2026-11-26 (D33): the
+  real model is built in PJ, and a public deployment gets a key only with a limit (M11.9)
 
 ### Done when
 
 - [ ] The same webhook delivered twice changes state once; out-of-order events still converge
 - [ ] Two parallel imports near the limit never exceed it in total
 - [ ] Access is never granted without a verified webhook
+
+# Later · What the review fixes parked
+
+The review of PC–PE (2026-11-24) proposed these too. Each is sound, and none is a bug: they make
+the code easier to change, at the cost of a change wide enough to deserve its own branch and test
+pass. Listed so they are not lost; R.5 did the small ones.
+
+- [ ] **One accept flow for a submit and a pipeline.** `PipelinesService.start` copies `submit`'s
+  upload check and its replay on a taken idempotency key, and injects `JobsService` only for
+  `publishNow`. Extract `isOwnUpload` beside the upload keys, and `publishNow` into a publisher in
+  `jobs/delivery/` that both services inject
+- [ ] **One owner of the `Pipeline` row.** The finalize handler is the only handler given
+  `PrismaService`, and writes the pipeline's final status itself while `JobTransitionService` writes
+  its counter. Move the finalize read and write beside `leavePipeline`
+- [ ] **One list of queues.** It is kept in five places: `QUEUES`, `JobQueues`, and
+  `BullModule.registerQueue` and the providers in both root modules. A `JobDeliveryModule` built
+  from `QUEUES`, imported by both roots
+- [ ] **`JobsProcessor.run()` split by outcome.** About 250 lines, one `catch` holding the
+  cancellation, the shutdown hand-back, the rate limit and the failure. Private methods that each
+  return the attempt's outcome
+- [ ] **Shared test setup.** Some 15 specs copy a register-and-clean-up wrapper, and three the
+  upload of a CSV through a slip. A tracked-accounts helper and `uploadCsv` in `test/support`,
+  which would also delete the accounts the harness creates — it deletes none today
+- [ ] **The product status columns as an enum.** `imageStatus` and `enrichmentStatus` are text with
+  a `CHECK`, every other status a Prisma enum. The code now types them as `Conclusion`; the enum
+  is a migration
+- [ ] **One way to read an import's file.** `import.csv` opens the upload and pipes it through the
+  parser in three places that differ only in what consumes the rows
+- [ ] **One formatter of Zod issues**, for a model's reply and an import's row alike
+- [ ] **A18 to prove the batches ran at once.** It shows none stalled, not that two overlapped
+- [ ] **A14's eleven claims.** Twice on 2026-11-25 the import was claimed 11 times in a second
+  with one queue delivery in Redis, then passed seven runs in a row on a clean database. Not
+  explained; look again if CI shows it

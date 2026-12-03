@@ -1,0 +1,99 @@
+{
+  "run": "20261130-203918-starvation",
+  "scenario": "starvation",
+  "accepted": 400,
+  "jobs": {
+    "total": 400,
+    "terminal": 400,
+    "unfinished": 0,
+    "succeeded": 400,
+    "dead_lettered": 0,
+    "retried": 0,
+    "charges": 300,
+    "drain_s": 37.754
+  },
+  "effects": {
+    "rows": 300,
+    "jobs": 300
+  },
+  "timings": [
+    {
+      "type": "CHARGE",
+      "wait_p95_s": 92.89035,
+      "wait_max_s": 95.79,
+      "run_p95_s": 0.05704999999999999
+    },
+    {
+      "type": "MOCK",
+      "wait_p95_s": 90.4221,
+      "wait_max_s": 90.427,
+      "run_p95_s": 10.0805
+    }
+  ],
+  "perMinute": [
+    {
+      "minute": 0,
+      "submitted": 376,
+      "finished": 50
+    },
+    {
+      "minute": 1,
+      "submitted": 24,
+      "finished": 350
+    }
+  ],
+  "containers": {
+    "relay-load-api-1": {
+      "cpuMaxPct": 39.52,
+      "cpuSum": 174.59000000000006,
+      "samples": 18,
+      "memMaxMiB": 175
+    },
+    "relay-load-postgres-1": {
+      "cpuMaxPct": 13.23,
+      "cpuSum": 70.06,
+      "samples": 18,
+      "memMaxMiB": 87.33
+    },
+    "relay-load-redis-1": {
+      "cpuMaxPct": 2.42,
+      "cpuSum": 24.319999999999997,
+      "samples": 18,
+      "memMaxMiB": 11.81
+    },
+    "relay-load-worker-1-1": {
+      "cpuMaxPct": 8.07,
+      "cpuSum": 48.300000000000004,
+      "samples": 18,
+      "memMaxMiB": 162.3
+    },
+    "relay-load-worker-2-1": {
+      "cpuMaxPct": 6.3,
+      "cpuSum": 33.19,
+      "samples": 18,
+      "memMaxMiB": 156.2
+    }
+  },
+  "targets": [
+    {
+      "name": "A2: every accepted job ended",
+      "met": true,
+      "measured": "400 ended of 400 accepted, 400 in the database, 0 unfinished"
+    },
+    {
+      "name": "A3: every charge's side effect once",
+      "met": true,
+      "measured": "300 side effects for 300 charges, 300 distinct jobs"
+    },
+    {
+      "name": "Each job run once",
+      "met": true,
+      "measured": "0 needed another attempt (0 allowed)"
+    },
+    {
+      "name": "D6a: CHARGE waits p95 ≤ 5 s",
+      "met": false,
+      "measured": "p95 92.89 s, worst 95.79 s"
+    }
+  ]
+}

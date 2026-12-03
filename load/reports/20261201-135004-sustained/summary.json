@@ -1,0 +1,109 @@
+{
+  "run": "20261201-135004-sustained",
+  "scenario": "sustained",
+  "accepted": 12000,
+  "jobs": {
+    "total": 12000,
+    "terminal": 12000,
+    "unfinished": 0,
+    "succeeded": 12000,
+    "dead_lettered": 0,
+    "retried": 0,
+    "charges": 2400,
+    "drain_s": 0.094
+  },
+  "effects": {
+    "rows": 2400,
+    "jobs": 2400
+  },
+  "timings": [
+    {
+      "type": "CHARGE",
+      "wait_p95_s": 0.007,
+      "wait_max_s": 0.165,
+      "run_p95_s": 0.053
+    },
+    {
+      "type": "MOCK",
+      "wait_p95_s": 0.008,
+      "wait_max_s": 0.175,
+      "run_p95_s": 0.104
+    }
+  ],
+  "perMinute": [
+    {
+      "minute": 0,
+      "submitted": 6003,
+      "finished": 5994
+    },
+    {
+      "minute": 1,
+      "submitted": 5997,
+      "finished": 5999
+    },
+    {
+      "minute": 2,
+      "submitted": 0,
+      "finished": 7
+    }
+  ],
+  "containers": {
+    "relay-load-api-1": {
+      "cpuMaxPct": 36.6,
+      "cpuSum": 401.97,
+      "samples": 17,
+      "memMaxMiB": 187
+    },
+    "relay-load-postgres-1": {
+      "cpuMaxPct": 24.38,
+      "cpuSum": 366.51999999999987,
+      "samples": 17,
+      "memMaxMiB": 84.63
+    },
+    "relay-load-redis-1": {
+      "cpuMaxPct": 5.9,
+      "cpuSum": 82.37,
+      "samples": 17,
+      "memMaxMiB": 8.812
+    },
+    "relay-load-worker-1-1": {
+      "cpuMaxPct": 19.2,
+      "cpuSum": 214.53,
+      "samples": 17,
+      "memMaxMiB": 165.1
+    },
+    "relay-load-worker-2-1": {
+      "cpuMaxPct": 19.96,
+      "cpuSum": 232.25000000000006,
+      "samples": 17,
+      "memMaxMiB": 175.8
+    }
+  },
+  "targets": [
+    {
+      "name": "A2: every accepted job ended",
+      "met": true,
+      "measured": "12000 ended of 12000 accepted, 12000 in the database, 0 unfinished"
+    },
+    {
+      "name": "A3: every charge's side effect once",
+      "met": true,
+      "measured": "2400 side effects for 2400 charges, 2400 distinct jobs"
+    },
+    {
+      "name": "Each job run once",
+      "met": true,
+      "measured": "0 needed another attempt (0 allowed)"
+    },
+    {
+      "name": "Drain within 60 s",
+      "met": true,
+      "measured": "0.1 s after the last submit"
+    },
+    {
+      "name": "Keeping up, every whole minute within 5 %",
+      "met": true,
+      "measured": "0 of 1 minutes off"
+    }
+  ]
+}
