@@ -1,0 +1,109 @@
+{
+  "run": "20261201-135215-sustained",
+  "scenario": "sustained",
+  "accepted": 15001,
+  "jobs": {
+    "total": 15001,
+    "terminal": 15001,
+    "unfinished": 0,
+    "succeeded": 15001,
+    "dead_lettered": 0,
+    "retried": 0,
+    "charges": 3000,
+    "drain_s": 23.137
+  },
+  "effects": {
+    "rows": 3000,
+    "jobs": 3000
+  },
+  "timings": [
+    {
+      "type": "CHARGE",
+      "wait_p95_s": 21.788449999999997,
+      "wait_max_s": 23.037,
+      "run_p95_s": 0.054
+    },
+    {
+      "type": "MOCK",
+      "wait_p95_s": 21.787,
+      "wait_max_s": 23.032,
+      "run_p95_s": 0.106
+    }
+  ],
+  "perMinute": [
+    {
+      "minute": 0,
+      "submitted": 7506,
+      "finished": 6285
+    },
+    {
+      "minute": 1,
+      "submitted": 7495,
+      "finished": 6330
+    },
+    {
+      "minute": 2,
+      "submitted": 0,
+      "finished": 2386
+    }
+  ],
+  "containers": {
+    "relay-load-api-1": {
+      "cpuMaxPct": 34.43,
+      "cpuSum": 471.23,
+      "samples": 18,
+      "memMaxMiB": 189.4
+    },
+    "relay-load-postgres-1": {
+      "cpuMaxPct": 26.45,
+      "cpuSum": 439.0899999999999,
+      "samples": 18,
+      "memMaxMiB": 98.72
+    },
+    "relay-load-redis-1": {
+      "cpuMaxPct": 7.76,
+      "cpuSum": 74.99000000000001,
+      "samples": 18,
+      "memMaxMiB": 11.12
+    },
+    "relay-load-worker-1-1": {
+      "cpuMaxPct": 20.64,
+      "cpuSum": 226.75000000000003,
+      "samples": 18,
+      "memMaxMiB": 176.3
+    },
+    "relay-load-worker-2-1": {
+      "cpuMaxPct": 17.26,
+      "cpuSum": 221.16,
+      "samples": 18,
+      "memMaxMiB": 165.6
+    }
+  },
+  "targets": [
+    {
+      "name": "A2: every accepted job ended",
+      "met": true,
+      "measured": "15001 ended of 15001 accepted, 15001 in the database, 0 unfinished"
+    },
+    {
+      "name": "A3: every charge's side effect once",
+      "met": true,
+      "measured": "3000 side effects for 3000 charges, 3000 distinct jobs"
+    },
+    {
+      "name": "Each job run once",
+      "met": true,
+      "measured": "0 needed another attempt (0 allowed)"
+    },
+    {
+      "name": "Drain within 60 s",
+      "met": true,
+      "measured": "23.1 s after the last submit"
+    },
+    {
+      "name": "Keeping up, every whole minute within 5 %",
+      "met": false,
+      "measured": "1 of 1 minutes off"
+    }
+  ]
+}

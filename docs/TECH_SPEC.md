@@ -1460,6 +1460,14 @@ else back.
 >
 > **Resolution:** (b) for `ai.enrich` alone, `relay-ai` with a limiter of its own (A29); (a) for
 > the rest until phase 10's measurement.
+>
+> **Phase 10, measured 2026-12-01 — not split.** The starvation run met the trigger: 100 `MOCK`
+> jobs of 10 s held all ten slots for some 100 s, and `CHARGE` waited p95 92.9 s against 5 s
+> (§15.3). The rule fixed before the run said split; the queue is not, by the owner's call: the
+> pair measured are the test types, which nothing real depends on, and the API is not to change in
+> phase 10. The risk stays for the types that are real: a large `image.process` batch or
+> `import.csv` holds `relay-jobs`' slots while another account's small import, or a pipeline's
+> `pipeline.finalize`, waits behind it. Reopened when that is measured on real work.
 
 ### 8.2 Job options
 
@@ -1721,7 +1729,7 @@ AppModule  (bootstrap: NestFactory.create)
 ├── BullModule.forRootAsync          (connection only — no queue registered at the root)
 ├── MetricsModule.forRoot('api')     (the registry and HTTP metrics, §12.3)
 ├── ThrottlerModule.forRootAsync     (the rate limits' counters, §15.2)
-├── PrismaModule            (global; exports PrismaService)
+├── PrismaModule            (global; exports PrismaService, which builds the pool)
 ├── RedisModule             (global; exports the ioredis client)
 ├── AuthModule              → AuthController, AuthService, TokenService, PasswordService
 ├── JobsModule              → JobsController, JobsService, OutboxRelayService,
@@ -1735,13 +1743,15 @@ AppModule  (bootstrap: NestFactory.create)
 ├── UploadsModule           → UploadsController, UploadsService (signs upload slips)
 ├── ProductsModule          → ProductsController, ProductsService
 ├── ApiKeysModule           → ApiKeysController, ApiKeysService (§6.3f)
-└── providers               APP_GUARD: JwtAuthGuard, ApiKeyGuard, RateLimitGuard, RolesGuard —
+└── providers               DatabasePoolMetrics (§12.3);
+                            APP_GUARD: JwtAuthGuard, ApiKeyGuard, RateLimitGuard, RolesGuard —
                             in that order, which is the order they run (§10.2); APP_PIPE,
                             APP_FILTER, APP_INTERCEPTOR
 
 WorkerModule  (bootstrap: NestFactory.createApplicationContext)
 ├── ConfigModule / LoggerModule / PrismaModule   (same modules, worker env schema)
-├── MetricsModule.forRoot('worker'), JobMetrics  (served on METRICS_PORT when set, §12.3)
+├── MetricsModule.forRoot('worker'), JobMetrics, DatabasePoolMetrics
+│                           (served on METRICS_PORT when set, §12.3)
 ├── JobCoreModule
 ├── BullModule.registerQueue relay-jobs, relay-ai                    // CONSUMER
 ├── JobsProcessor           (WorkerHost, relay-jobs)
@@ -1865,6 +1875,7 @@ that fed only `ConfigService` would leave those four on their defaults.
 | `NODE_ENV` | enum | ✓ | ✓ | |
 | `PORT` | int | ✓ | — | |
 | `DATABASE_URL` | url | ✓ | ✓ | |
+| `DATABASE_POOL_MAX` | int 1–100 | ✓ | ✓ | Default 10, pg's own. Connections this process may hold; the API's and every worker's together must stay under Postgres's `max_connections`, 100 by default |
 | `REDIS_URL` | url | ✓ | ✓ | |
 | `JWT_ACCESS_SECRET` | str ≥32 | ✓ | — | |
 | `JWT_REFRESH_SECRET` | str ≥32 | ✓ | — | The worker mints no tokens |
@@ -1941,6 +1952,8 @@ never the API's — and serves nothing when it is unset. Every series carries `r
 | `relay_job_attempt_duration_seconds{type, outcome}` | worker | A histogram of every claimed attempt, from its claim to its outcome. `outcome` is `succeeded`, `retrying`, `dead_lettered`, `cancelled`, `handed_back` (stopped for a shutdown, uncounted), `rate_limited` (refused by a busy service; the queue waits, uncounted the first 20 times a delivery), `superseded` (another attempt had taken the job over) or `unrecorded` (the outcome could not be written; the queue delivers the job again) |
 | `relay_queue_depth{queue,state}` | API | Unfinished jobs by queue and where they wait: `outbox` (committed, not yet queued), `waiting`, `prioritized`, `delayed`, `active`. Read when scraped |
 | `relay_dead_letters{type}` | API | Dead-lettered jobs nobody has re-driven, every type listed. Read when scraped |
+| `relay_db_pool_connections{state}` | both | This process's database connections: `busy`, a query holds it, or `idle`. Read when scraped |
+| `relay_db_pool_waiting` | both | Queries in this process waiting for a connection because every one is busy: the pool, not Postgres, is the limit. Read when scraped |
 | `relay_http_request_duration_seconds{method, route, status}` | API | A histogram of every response, from the first middleware. `route` is the matched pattern (`/jobs/:id`), or `unmatched` for a `404` or a body the parser refused |
 
 The failure rate is computed by Prometheus from the histogram's count, not exported:
@@ -1960,7 +1973,7 @@ Verified 2026-09-01 against the official NestJS, BullMQ, and Prisma documentatio
 
 | | Choice | Note |
 |---|---|---|
-| Runtime | **Node 24 LTS** in Docker and CI | The host has Node 26.4.0, which Nest 12 supports — but 26 is not LTS until Oct 2026 and native deps (`argon2`) lag a major. Pin 24 in the image so container and CI never drift from each other. |
+| Runtime | **Node 24 LTS** in Docker (`node:24.22.3-slim`) and CI | The host has Node 26.4.0, which Nest 12 supports — but 26 is not LTS until Oct 2026 and native deps (`argon2`) lag a major. Pin 24 in the image so container and CI never drift from each other. |
 | Package manager | npm | |
 | Module format | **ESM** | Nest 12 core packages are ESM-only. Set `"type": "module"` and matching tsconfig from day one — retrofitting this later is genuinely painful. |
 
@@ -2016,6 +2029,7 @@ Recent releases changed the following. Documentation predating them is misleadin
 
 `docker compose`: `postgres:17`, `redis:7`, with healthchecks so `depends_on` waits for actual
 readiness rather than container start. App and worker are the same image with different commands.
+The load tests' box is a second project, `load/compose.yml`, with k6 `grafana/k6:2.4.0` (§15.3).
 
 **Object storage is not in compose — it is a real S3 bucket (D29).** Once per developer, as an IAM
 admin user (never the root user):
@@ -2123,7 +2137,7 @@ cases.
 | **A24** | **The parent cannot be lost.** The API — whose relay is the only thing that enqueues a row a worker wrote — is stopped while the pipeline's last batch waits on the model (`[llm:slow]`); the worker is killed as soon as that batch finishes; both are started again | While both were down, the finalize job and its outbox row were already there, unpublished. Then the relay publishes it (`attempts = 1`), it succeeds on attempt 1, and the pipeline is `COMPLETED` with one finalize job | PE |
 | **A25** | **Revocation is immediate.** A key reads `/jobs`; its owner revokes it; the key is used again at once, to read and to submit | Both later requests `401` from the same API process, never restarted; no job was made. A cached answer fails it | PF |
 | **A26** | **A key's plaintext exists nowhere.** Make a key and use it through both processes — a submit the worker runs, then a read — with JSON logs | The key's requests are logged under its `apiKeyId` with `Authorization` redacted, and the secret part is in neither process's log. Every textual column of every table is searched for it: none holds it; `ApiKey` holds the prefix and the SHA-256 | PF |
-| **A27** | **The backlog can be watched.** Submit 20 jobs with no worker running, then start one | Scraped from the API's own metrics port, `relay_queue_depth` rises by 20 and falls back to where it began; the worker's `relay_job_attempt_duration_seconds_count{outcome="succeeded"}` reaches 20. A job dead-lettered after it raises `relay_dead_letters` and counts as `dead_lettered` on the worker | 8 |
+| **A27** | **The backlog can be watched.** Submit 20 jobs with no worker running, then start one | Scraped from the API's own metrics port, `relay_queue_depth` rises by 20 and falls back to where it began; the worker's `relay_job_attempt_duration_seconds_count{outcome="succeeded"}` reaches 20. A job dead-lettered after it raises `relay_dead_letters` and counts as `dead_lettered` on the worker. Each process reports its own database pool | 8 |
 | **A28** | **A job's story is found by one id.** Under a chosen `X-Request-Id`, submit a job that fails twice, then re-drive it under another; and one that succeeds. Both processes log JSON, as in production | Under the submit's id: the API's lines for the submit, and every worker line of both attempts, the handler's included, each naming the job, its type and its attempt, ending in the dead letter. No line about the job is without it. The re-drive's runs are under the re-drive's id, none under the submit's. A succeeded job's lines end in one saying so | 8 |
 | **A29** | **A provider's rate limit slows only its own jobs.** The AI queue limited to 1 job a second; 4 `ai.enrich` jobs, then 3 `MOCK` jobs, queued before the worker starts | Every job `SUCCEEDED`, and every `ai.enrich` outbox row names `relay-ai`. The `ai.enrich` jobs started at least a window apart; every `MOCK` job finished before the second `ai.enrich` job started | PD |
 
@@ -2142,7 +2156,7 @@ Specifying them now would produce prose that is wrong by the time it is used.
 |---|---|---|---|
 | **8 · Observability & hardening** | Prometheus `/metrics` from both processes: queue depth, duration histogram, failure rate, dead-letter count. Rate limiting, per-account caps on S3-backed work (D32), `trust proxy`, helmet, CORS allowlist, body limits. Dead-letter inspection and re-drive | Queue depth observably rises and drains under load; one job's full story is retrievable from logs by `correlationId` alone | **§15.2** |
 | **9 · Test harness & CI** | The shared harness, fixtures and CI — **not** the tests themselves, which are written with the code throughout (§14). A1–A7 become automated cases including process kill/restart | `npm run test:all` reproduces every reliability assertion with no manual steps; CI green from a clean checkout | **§15.1** |
-| **10 · Load** | k6 scenarios and A9 under sustained load with ≥2 workers. Numeric targets fixed **before** the run | Targets met or the gap documented; D6a closed with measurements attached, D10's repeated on the target host | Start of phase 10 |
+| **10 · Load** | k6 scenarios and A9 under sustained load with ≥2 workers. Numeric targets fixed **before** the run | Targets met or the gap documented; D6a closed with measurements attached, D10's repeated on the target host | **§15.3** |
 | **11 · Deploy** | One VPS: Docker running API + worker, Caddy for auto-HTTPS, `ufw`, managed Postgres, restart policies, migrations as a release step. Multi-instance socket.io (D13) becomes real here | HTTPS on a real domain; a reboot restores both processes unattended; a restore from backup has been rehearsed | Start of phase 11 |
 
 **Note for phase 8:** `@nestjs/throttler` 6.5.0 declares peers stopping at Nest 11. Re-verify its
@@ -2163,6 +2177,12 @@ The third tier exists because A3, A3b and A5b `SIGKILL` and `SIGSTOP` a worker. 
 assertions is that the process dies *without running any cleanup*, which nothing in-process can
 simulate. `test/harness/relay-harness.ts` owns the children; Postgres is reached through Prisma and
 Redis through ioredis, so assertions read typed rows instead of parsing `docker exec psql` output.
+
+`RELAY_WORKER_CPUSET` (`0,1`, say) starts each worker in a container instead: the load box's image,
+`relay-api:load`, pinned to those cores, the host's Postgres and Redis reached through Docker's
+gateway, credentials passed by name only. Signals go to the container, so a `SIGKILL` still kills
+the worker and not just the docker CLI. That is how A18 ran on two cores (10.6b); the image is
+built by `docker compose -f load/compose.yml build api` first.
 
 **Tests wait for conditions, never for durations.** `waitUntil` replaced every `sleep`. A3 used to
 sleep and then report `INCONCLUSIVE` when no job happened to be mid-charge; it now waits until all
@@ -2461,6 +2481,216 @@ import that changes the URL leaves the old folder behind, and `products/` never 
   rows.
 - The IAM policy already allows `s3:ListBucket` and `s3:DeleteObject` (§13.4).
 
+### 15.3 Phase 10 — written 2026-11-26
+
+Load testing asks two things. Does the invariant — every accepted job ends once, and its side
+effect with it — hold when the system is contended? And where is the ceiling? The second is a
+number only against a named machine and targets named beforehand, so both are fixed here, before
+any run.
+
+#### The box
+
+A laptop's twelve cores say nothing about a server. The API, two workers and Redis run as
+containers pinned to the same two cores, with 4 GB between them: the smallest VPS phase 11 will
+buy, which must therefore have at least that. Postgres runs on four other cores, standing in for
+the managed database, and k6 on cores of its own, so the load does not spend the box's CPU making
+itself. The image is phase 11's Dockerfile (11.1), built here instead, so what is measured is what
+ships. The box stands in for the target host in D10 too; phase 11 runs A18 once on the real one.
+
+What it does not reproduce: a managed Postgres is a network hop away, a millisecond or two a query
+rather than a tenth, and Docker Desktop runs Linux in a VM. Measured latency is a floor, and is
+reported as one.
+
+#### The load
+
+- **Accounts:** 100, each seeded with a write API key before the run, since sign-up allows 5 an
+  hour from one address. Each submits at most once every two seconds, under `POST /jobs`' 60 a
+  minute: the rate limits stay on, because their Redis round trip is part of every submit.
+- **Jobs:** `MOCK` of 100 ms in 2 steps (80 %) and `CHARGE` with a 50 ms delay (20 %), each with
+  its own `Idempotency-Key`. Both are uncapped, and the test sets how long they run, so what is
+  measured is the engine — claim, outbox, queue, progress, finish — not a handler. `CHARGE` writes
+  the side effect A3 counts.
+- **Capacity, by arithmetic:** two workers at `WORKER_CONCURRENCY` 5 run 10 jobs at once, about
+  110 a second at 90 ms each before the engine's own time. The sustained rate is half that.
+
+#### Scenarios
+
+| Scenario | Shape | Answers |
+|---|---|---|
+| **Sustained** | 50 submits a second for 10 minutes: 30 000 jobs | Whether latency holds and the workers keep up |
+| **Burst** | 2 000 submits, unpaced, from 100 virtual users | How fast the API accepts, and how the queue absorbs and drains |
+| **Kill (A9)** | Sustained, one of the two workers `SIGKILL`ed at minute 5 and restarted 30 s later | Whether A2 and A3 hold under load |
+| **Starvation (D6a)** | 100 `MOCK` jobs of 10 s at once, then `CHARGE` at 5 a second for 60 s | Whether a slow job type holds a fast one back in the shared queue |
+
+#### Targets — fixed 2026-11-26, before any run
+
+| What | Scenario | Target |
+|---|---|---|
+| Submit latency | Sustained | p95 ≤ 100 ms, p99 ≤ 250 ms |
+| Submit latency | Burst | p95 ≤ 500 ms |
+| Failed submits | Every one | None: a 5xx, a timeout or a refused connection fails the run |
+| Keeping up | Sustained | Jobs finished each minute within 5 % of jobs submitted |
+| Queue depth | Sustained | ≤ 200 waiting at every sample: four seconds of input |
+| Drain | Sustained, burst, kill | Every job terminal ≤ 60 s after the last submit |
+| A2 | Every one | Terminal jobs = accepted submits; none `QUEUED` or `RUNNING` after the drain |
+| A3 | Kill | `SideEffect` rows = `CHARGE` jobs: none missing, none twice |
+| Run once | Every one | Every job finished on its first attempt, but those the killed worker held |
+| D6a | Starvation | `CHARGE`'s wait, `startedAt − createdAt`, p95 ≤ 5 s; over it, the queue is split |
+| D10 | A18, on the box | No stalled job, and the worker's event loop never late by more than 1 s |
+
+A target missed is reported with its measurement and what meeting it would take, not moved
+(§15's exit criterion).
+
+#### What a run records
+
+k6's latency percentiles and failed requests; `relay_queue_depth` and every process's
+`relay_db_pool_*` from `/metrics`, every 5 s; from `Job`, each job's wait and run time and when the last one finished; the `SideEffect` count;
+and each container's CPU and memory from `docker stats`. Each run's numbers are kept in the repo
+with the commit they ran against: `load/run.sh` writes it into the run's folder, noting uncommitted
+changes, and the runs a result rests on are copied to `load/reports/`.
+
+"Waiting" is `relay-jobs`' committed jobs not yet running: those still in the outbox and those
+`waiting`, `prioritized` or `delayed` in the queue. k6 checks the targets it can see — latency,
+failed submits, the depth, and that it kept the rate — and fails the run on a miss. The rest are
+in the database, so the collector waits until no job is `QUEUED` or `RUNNING` and checks them
+there: A2 against k6's count of accepted submits, A3, jobs run once, the drain, keeping up over
+each whole minute, `CHARGE`'s wait. A run that misses either kind exits non-zero.
+
+#### The files
+
+- **`Dockerfile`**: one image, started as the API or the worker. Its `migrate` target carries the
+  Prisma CLI and runs before either process starts, as the release step; `runtime` runs as the
+  `node` user and has no `.env` in it. _Built in 10.2a._
+- **`load/compose.yml`**: the box, a Docker project of its own with its own database and Redis, so
+  a run leaves the development data alone and `down -v` throws it away. `MOCK` and `CHARGE` use
+  neither S3 nor a model, so the processes get a bucket name and placeholder credentials, which
+  they resolve at boot without calling S3, and the fake model.
+- **`load/seed.mjs`**: the 100 accounts, written straight into the database with keys minted by
+  the app's own build, since sign-up allows 5 an hour from one address. The keys go to
+  `load/results/`, which git ignores.
+- **`load/k6/`**: `sustained.js` (also the kill scenario's load), `burst.js`, `starvation.js`, and
+  `lib.js` with the submit, the job mix and the sample of the depth and the pools. Each run's
+  idempotency keys start with its own id. _Built in 10.2b._
+- **`load/run.sh <scenario>`**: a fresh box (`down -v`, up, seed), `docker stats` every 5 s, the
+  scenario, then the collector; for `kill`, worker-1 is `SIGKILL`ed at 5 minutes and started again
+  30 s later with `docker start`, which, unlike compose, does not run the migrations again.
+  Seeds two accounts for every submit a second, at least 100. Results go to
+  `load/results/<time>-<scenario>/`, with the commit and the run's settings.
+- **`load/collect.mjs`**: the database's targets, and each container's CPU and memory, into
+  `summary.json`.
+- **`load/reports/<run>/`**: the runs the results below rest on, kept in the repo: k6's summary,
+  the collector's `summary.json`, `docker stats`, and the commit.
+- **`load/ceiling.sh <rate>…`**: the sustained scenario at each rate in turn, two minutes each, until
+  one misses a target (_The ceiling_, below). `WORKER_CONCURRENCY` and `DATABASE_POOL_MAX` set the
+  box's. _Built in 10.5a._
+
+#### Results — 2026-11-30, at `15e94bf`
+
+The four scenarios at full size, one after another on the box.
+
+| What | Scenario | Target | Measured | |
+|---|---|---|---|---|
+| Submit latency | Sustained | p95 ≤ 100 ms, p99 ≤ 250 ms | p95 4.9 ms, p99 7.7 ms | met |
+| Submit latency | Burst | p95 ≤ 500 ms | p95 200 ms, p99 538 ms | met |
+| Failed submits | Every one | None | None of 62 402 | met |
+| Keeping up | Sustained | Each minute within 5 % | 9 of 9, the widest 4 jobs in 3 000 | met |
+| Queue depth | Sustained | ≤ 200 waiting | 0 at every sample | met |
+| Drain | Sustained, burst, kill | ≤ 60 s | 0.1 s, 16.7 s, 0.1 s | met |
+| A2 | Every one | Terminal = accepted | 30 001, 2 000, 30 001 and 400, all terminal | met |
+| A3 | Kill | One `SideEffect` per `CHARGE` | 6 000 for 6 000 | met |
+| Run once | Every one | First attempt, but the killed worker's | None retried; in kill 3, of the 5 allowed | met |
+| D6a | Starvation | `CHARGE` waits p95 ≤ 5 s | p95 92.9 s, worst 95.8 s | **missed**; not split (D6a) |
+| D10 | A18, on the box | No stall, event loop ≤ 1 s late | Three runs: no stall or retry; event loop at most 48 ms late, Redis 18 ms | met |
+
+- **Sustained:** at 50 a second the box is mostly idle. The API averaged 17 % of a core, each
+  worker 7 %, Redis 4 %: about a sixth of the two cores. The latency is a floor (_The box_).
+- **Burst** reaches the ceilings the sustained rate does not. The API took the 2 000 submits in
+  under 3 s, some 700 a second, at up to 1.2 cores. The workers ran them at about 100 a second,
+  2 000 jobs from the first submit to the last finish in some 19 s, while their CPU stayed under a
+  third of a core: the 10 slots of `WORKER_CONCURRENCY` at about 100 ms a job, as the arithmetic
+  said. Their ceiling is their slots, not their CPU.
+- **Kill (A9):** worker-1 `SIGKILL`ed at minute 5 and started 30 s later. 3 jobs needed a second
+  attempt; none was lost, and each of the 6 000 charges wrote its side effect once. Submit latency
+  held: p99 8.8 ms, the slowest single submit 302 ms.
+- **Two workers (10.4):** across 62 402 jobs, none was claimed twice. Every claim counts an
+  attempt, and outside the kill every job finished on its first; only a release hands one back,
+  on a graceful stop or a busy service, and these runs have neither.
+- **Starvation (D6a):** the 100 slow jobs filled the 10 slots for some 100 s, and the charges
+  waited behind them in the one queue. D6a's trigger is met; the queue is not split (D6a, §8.1).
+- **Not yet found:** the ceiling under sustained load. 50 a second is half the arithmetic's
+  capacity, and the box carried it with room to spare; 10.5 raises the rate until a target breaks.
+
+#### The ceiling (10.5) — written 2026-12-01, before its runs
+
+The ceiling is the highest rate at which every sustained target holds — latency, failed submits,
+depth, the rate kept, keeping up, the drain, A2, A3, run once — for two minutes on a fresh box.
+`load/ceiling.sh` tries rising rates and stops at the first miss. Every rate gets two accounts per
+submit a second, so the rate limits never bind.
+
+| Sweep | The box | Rates | Expected, by arithmetic |
+|---|---|---|---|
+| As built | `WORKER_CONCURRENCY` 5, pools of 10 | 50, 75, 100, 125 | About 100 a second: 10 slots at some 100 ms a job. Depth and keeping up break first, not latency |
+| More slots | `WORKER_CONCURRENCY` 20 | 100, 150, 200, 250, 300, 400 | Up to some 400 by the slots. What binds before that is what the sweep is for: the two cores, a worker's 20 jobs sharing its 10 connections, or Postgres |
+
+Each run also records every process's pool: connections busy and queries waiting, every 5 s. A
+sample is an instant, so a pool that waits only between two of them is missed; one that binds
+waits at most of them. If a pool waits at the ceiling, the same rate again with
+`DATABASE_POOL_MAX` raised shows whether it was the limit.
+
+**Backpressure.** Relay refuses no work for being busy: a submit is accepted once Postgres has it,
+and the queue absorbs what the workers cannot run yet. The run that misses is kept like the
+others, because it shows where the excess goes: into the queue, the outbox, or the submit's own
+latency. A2, A3 and run once must hold in it too — overload may delay work, never lose it or repeat
+it. Whether Relay should refuse work past some depth is decided from what it shows.
+
+#### The ceiling — results, 2026-12-01, at `a619145`
+
+Two minutes a rate on a fresh box, every run in `load/reports/`. The second sweep's runs from its
+rerun at 200 a second on had k6 ready a second's worth of virtual users rather than 50 (below):
+they record `a619145` with that change to the load generator uncommitted, and nothing else.
+
+| Rate | Slots | Submit p95 / p99 | Waiting, max | API CPU, mean / peak | Postgres CPU, mean | |
+|---|---|---|---|---|---|---|
+| 50, 75, 100 | 10 | ≤ 5.6 / 10.2 ms | 0 | ≤ 24 / 37 % | ≤ 22 % | met |
+| 125 | 10 | 4.9 / 12 ms | 2 377 | 26 / 34 % | 24 % | **missed:** depth, keeping up |
+| 100, 150 | 40 | ≤ 5.1 / 15.8 ms | 0 | ≤ 31 / 40 % | ≤ 29 % | met |
+| 200, first | 40 | 5.4 / 20 ms | 0 | 37 / 48 % | 37 % | **missed:** 3 submits k6 dropped |
+| 200 | 40 | 5.5 / 22 ms | 0 | 38 / 50 % | 41 % | met |
+| 250 | 40 | 8.9 / 43 ms | 1 | 47 / 74 % | 49 % | met |
+| 300 | 40 | 25 / 196 ms | 8 | 60 / 74 % | 67 % | met |
+| 350 | 40 | 40 / 418 ms | 30 | 65 / 91 % | 69 % | **missed:** p99 |
+| 350, pools of 20 | 40 | 38 / 275 ms | 5 | 66 / 99 % | 73 % | **missed:** p99 |
+
+- **As built: 100 a second.** The workers' 10 slots are the limit. At 125 they finished some 105 a
+  second, the queue grew to 2 377 and jobs waited up to 23 s, while submits stayed at 5 ms and
+  every other gauge idled: each worker at 13 % of a core, its pool at most 3 of 10 busy, none
+  waiting. A setting, not the machine.
+- **With 20 slots a worker: 300 a second.** The workers are not the limit: at 350 jobs started
+  within 0.04 s, their pools were at most half busy, each worker used a third of a core. The API
+  is. One Node process runs its JavaScript on one core; at 350 it averaged 65 % of it and peaked
+  at 91 %, and while the median submit stayed at 3 ms the slowest hundredth waited behind the busy
+  loop. Its pool filled when it stalled — 70 queries waited in one sample at 300 — and doubling
+  the pools to 20 at 350 eased the tail, 418 to 275 ms, without meeting the target, the API then
+  peaking at 99 %: the pool shows the stall rather than causing it. Postgres used at most one of
+  its four cores throughout.
+- **The first run at 200** missed on k6, not the box: 3 of 24 001 submits not started on time,
+  every target on the box met. k6 had 50 virtual users ready and needed 54 during one 321 ms
+  response, and a user added mid-run is not ready in time. `sustained.js` now readies one per
+  submit a second; the rerun met everything.
+- **The box at 300:** the API 60 % of a core, each worker 34 %, Redis 12 % — 140 % of its 200 %.
+- **What it means.** `WORKER_CONCURRENCY` stays 5: D10 holds it there for image work, whose
+  renders share these cores, and 10.6 re-measures that on the box. Light jobs on a queue of their
+  own could run 20 a worker and carry some 300 a second, if D6a's split is ever made. Past that the
+  API is the ceiling: more API processes, which need more cores and D13's socket adapter, or less
+  work in each submit.
+
+**Where the excess goes.** With the workers the limit (125 a second, 10 slots), into the queue:
+submits stayed at 5 ms and none failed, jobs waited up to 23 s, and the backlog drained 23 s after
+the last submit. Redis grew by about 2 MB for its 2 377 waiting jobs. With the API the limit (350),
+into the submit's own answer: p99 418 ms, the slowest 1 s, the queue under 30. A2, A3 and run once
+held in every run, 270 006 jobs, and no submit failed. Relay keeps accepting past its ceiling; D34
+defers refusing work until a backlog could matter.
+
 ---
 
 ## 16. Open decisions register
@@ -2489,15 +2719,16 @@ to settle it.
 | D7 | ~~Claim guard; crash reconciliation; authoritative attempt counter~~ | — | **DECIDED (phase 6)** — claim `QUEUED`/`RUNNING`; BullMQ redelivery reconciles; `Job.attempts` is authoritative. §7.6 |
 | D6b | ~~What a dead letter physically is~~ | — | **DECIDED (phase 6)** — `DEAD_LETTERED` + `error` on the `Job` row. §4.6 |
 | D8 | ~~Who emits the WS event; how it crosses the process boundary~~ | — | **DECIDED 2026-10-26** — the worker `PUBLISH`es a domain event to `relay:job-updated`; the API subscribes on a duplicated connection and fans out to `user:<userId>`. §9.3 |
-| D6a | One queue, or one per job type | The load test shows one job type starving another | 10 — **decided for `ai.enrich`** (PD): `relay-ai`, forced by the provider's rate limit. §8.1 |
+| D6a | One queue, or one per job type | A real job type measured waiting behind another for longer than its caller accepts | 10 — **decided for `ai.enrich`** (PD): `relay-ai`, forced by the provider's rate limit. The rest **measured and not split** (2026-12-01): `CHARGE` waited p95 92.9 s behind `MOCK`, but those are the test types. §8.1 |
 | D3b | Add an explicit `RETRYING` state? | The status stream proves unreadable without distinguishing "never run" from "waiting after failure #2" | 7 |
-| D10 | ~~Worker concurrency tuning; sandboxed processors~~ | Measured event-loop blocking in the worker | **DECIDED 2026-11-09** — concurrency 5, renders in-process; image work leaves the event loop alone, measured below. Re-measured on the target host in phase 10 |
+| D10 | ~~Worker concurrency tuning; sandboxed processors~~ | Measured event-loop blocking in the worker | **DECIDED 2026-11-09** — concurrency 5, renders in-process; image work leaves the event loop alone, measured below. **Re-measured 2026-12-01** on the box's two cores: holds, the loop at most 48 ms late |
 | D11 | ~~A dead-letter re-drive API beyond `POST /jobs/:id/retry`~~ | The first real dead letter that needs bulk handling | **DECIDED** — filtered, bounded per call, published through the outbox. Inspection **built 2026-11-18**: `GET /jobs/dead-letters` |
 | D12 | Status cache in Redis | A **measured** slow `GET /jobs/:id`. Never before | — |
 | D13 | socket.io Redis adapter + sticky sessions | A second API instance | 11 |
 | D14 | ~~Cursor pagination~~ | A list endpoint where offset pagination measurably hurts | **DECIDED 2026-11-09** — keyset cursors on `/jobs` and `/products`, measured below; `/jobs/dead-letters` since 2026-11-18 |
 | D15 | ~~Job types beyond `MOCK` / `CHARGE`~~ | A real use case | **DECIDED 2026-10-26** — the real-job proposal is that use case: `import.csv`, `image.process`, then PD–PE (below) |
 | D16 | ~~Do replays bypass the rate limiter?~~ | A client retrying with the same key gets `429` for a job already accepted | **DECIDED 2026-11-13** — no: a replay counts like any request, and its retry after `Retry-After` is answered with the accepted job. Below |
+| D34 | Refuse new work while the backlog is deep? | A backlog that could approach what Redis holds — about 1 KB a waiting job, so a few hundred thousand in 512 MB — or callers for whom a long wait is worse than a refusal | **DEFERRED 2026-12-01** — measured in 10.5b: past the ceiling the excess waits in the queue or slows the submit; nothing is lost and no submit fails. §15.3 |
 | D33 | ~~A real language model, and what limits its spend~~ | The demo (PH) would show the fake | **DECIDED 2026-11-26** — Claude, opt-in, built before M10 (PJ). What a public deployment may spend is decided in M11. Below |
 | D32 | ~~Limits on the work an account can put on S3~~ | Registration is public and `POST /uploads` signs without limit | **DECIDED 2026-11-11** — planned now, built in phase 8 (M8.3). **Built 2026-11-16** (§15.2). Below |
 
@@ -2832,6 +3063,12 @@ and A18 fails on exactly that: one 40 s freeze gave 5 stalled jobs. So `WORKER_C
 1–2 vCPU host shares its cores between libvips and the event loop, which this does not
 reproduce, so phase 10's load test repeats it on the target host.
 
+Repeated 2026-12-01 with the worker on the load box's two cores (10.6b): `relay-api:load` pinned
+to them, Postgres, Redis and the API outside. Three runs, 100 images each in about 22 s, no stall
+and no retry; the event loop at most 48 ms late against 33 ms on twelve cores, Redis at most 18 ms,
+the lookup's wait 105–130 ms, the worker at most 1.4 of its 2 cores. Concurrency 5 holds there.
+The API and Redis would share those cores on the real host; phase 11 runs A18 once there (11.10).
+
 **Rule this register enforces:** write in detail only what a test in the next two phases could
 falsify. Everything else is a trigger, not a design.
 
@@ -2888,6 +3125,13 @@ A spec line that survives contact with code should be **edited, not defended**.
 | 2026-10-28 | §9.2 — `job.updated` carries `progress`, and progress emits are throttled to one per job per 500 ms with the last one always sent. The window governs the database write too: one clock, one staleness window, and it also bounds the write amplification a client could ask for with `steps: 100`. A12b registered for both halves. |
 | 2026-10-28 | §5, §6.2, §9.2, D22 — `CANCELLED` and `cancelRequested` added, with `POST /jobs/:id/cancel`. The API may finish only a `QUEUED` job; a `RUNNING` one is finished by the worker when its handler stops at a boundary. The worker checks the flag before claiming, so a cancel never strands a job and a retry never re-runs a cancelled handler. A cancel of a job that already succeeded or was dead-lettered is `409 JOB_ALREADY_FINISHED`; only an already-cancelled job answers `202`. §4.3's `progress` row corrected to `<=`. |
 | 2026-10-28 | §6.2, §14, D11 — **decided**: `POST /jobs/retry` re-drives dead letters by type, error code and dead-letter window, one bounded batch per call, writing outbox rows in the same transaction so the relay publishes them. A5c registered. The dead-letter error codes are one list the worker's writes are checked against at compile time. |
+| 2026-12-01 | §8.1, §15.1, §15.3, §16 — 10.6: D6a measured and **not split** — `CHARGE` waited p95 92.9 s behind `MOCK`, but those are the test types, and the API does not change in phase 10; reopened when a real type is measured waiting behind another. D10 re-measured with the worker on the box's two cores: three A18 runs, no stall or retry, the event loop at most 48 ms late, so concurrency 5 holds. `RELAY_WORKER_CPUSET` runs an assertion's worker in the box's image on pinned cores. 10.7 (outbox pruning) deferred. |
+| 2026-12-01 | §15.3, §16 — the ceiling, 10.5b, at `a619145`: 100 a second as built, the workers' 10 slots the limit; 300 with 20 slots a worker, where the API's one process is, its p99 past 250 ms at 350 even with pools of 20 — the pool fills when the API stalls, it does not cause it. Past the ceiling the excess waits in the queue or slows the submit; 270 006 jobs, none lost, repeated or refused. `sustained.js` readies a virtual user per submit a second, after k6 itself dropped 3 at 200. D34 (refuse work on a deep backlog) deferred with its trigger. |
+| 2026-12-01 | §11, §12.3, §14, §15.3 — the ceiling's method and tooling, 10.5a, written before its runs: the highest rate at which every sustained target holds for two minutes, in two sweeps (the box as built, then 20 slots a worker), with what happens past it kept as the backpressure record. Each process reports its database pool (`relay_db_pool_connections{state}`, `relay_db_pool_waiting`), sized by `DATABASE_POOL_MAX` (default 10, pg's own), and A27 checks both processes do. `load/ceiling.sh` steps the rate; `load/run.sh` seeds two accounts per submit a second and records each run's settings. |
+| 2026-11-30 | §15.3 — results, 10.3 and 10.4: the four scenarios at full size at `15e94bf`, kept in `load/reports/`. Every target met but D6a: `CHARGE` waited p95 92.9 s behind the slow jobs, so 10.6 splits the queue. A9 passes, and across 62 402 jobs on two workers none was claimed twice. At 50 a second the box is mostly idle; the burst puts the API's intake near 700 a second and the workers' at about 100, the limit of their slots. `load/run.sh` writes the commit each run measured. |
+| 2026-11-30 | §15.3 — the scenarios built, 10.2b: k6 scripts for sustained, burst and starvation (the kill scenario reuses sustained), `load/run.sh` to run one on a fresh box, and `load/collect.mjs` for the targets in the database. What "waiting" counts and which side checks which target are written down. Tried at reduced load only; the full runs follow. |
+| 2026-11-26 | §13.1, §13.4, §15.3 — the box built, 10.2a: a `Dockerfile` (one image for the API and the worker, a `migrate` target for the release step, run as `node`, no `.env` inside), `load/compose.yml` (the API, two workers and Redis pinned to two cores and 4 GB; Postgres on four others; its own database), and `load/seed.mjs` (100 accounts with keys from the app's own minting). |
+| 2026-11-26 | §15, §15.3 — phase 10 written, 10.1: the box the load runs on (the API, two workers and Redis on two pinned cores and 4 GB, Postgres apart, as the managed one will be), the load (100 seeded accounts under the real rate limits, `MOCK` and `CHARGE` jobs), four scenarios (sustained, burst, kill for A9, starvation for D6a) and their numeric targets, fixed before any run. Phase 11's Dockerfile is built in phase 10, and phase 11 repeats A18 on the real host. |
 | 2026-11-26 | §6.3d, D33 — the real model, asked for real (PJ, J.2). `npm run test:live` also runs a pipeline of 24 products through the API and a worker told to use Claude, and checks each category and each batch's recorded cost. D33's assumed tokens are replaced by measured ones: a batch of 20 on Sonnet 5.5 took 1 515 in and 981 out, $0.0128, in 6.5 s, so a full store costs about $3.20. |
 | 2026-11-26 | §2, §6.3d, §10.1, §11, §13.2, D33 — a real model (PJ, J.1). `ClaudeLlmProvider` behind `LlmProvider`, chosen by `LLM_PROVIDER` (`fake` by default, and in every test tier), with `LLM_MODEL` (Sonnet 5.5 by default) and the worker's `ANTHROPIC_API_KEY`. The reply is held to a JSON schema and checked as before; a refusal fails the batch's products with its category; a 429 with `Retry-After` pauses the queue, and the SDK retries nothing. The enrichment version is raised to 2, so every product is asked again. `npm run test:live` asks the real model, by hand only. **D33 decided:** built now, before M10, rather than after billing; what a public deployment may spend is decided in M11. |
 | 2026-11-25 | §2, §3, §6.2, §6.3, §6.3e, §10.1, §10.4, §11, §15.2 — review fixes, R.6: the docs brought back in line with the code. §2 lists `ai.enrich` and `pipeline.finalize`, and its non-goals no longer rule out the model and the pipeline it builds. §3: the worker serves `/metrics`, calls seller URLs and the model. §6.2: any route may answer `400`, `401`, `429`, `413` or `415`, and `POST /jobs` and `POST /pipelines` `400 IDEMPOTENCY_KEY_RESERVED`; §6.3 gains the `ai.enrich` payload, §6.3e the pipeline's answer, and its timing a full store's. §10.1's module tree is the registered one: the guards in `AppModule`, in their order, and the metrics, throttler and enrichment modules. §10.4's recipe for a job type adds `AI_TYPES` and `UNFINISHED_CAPS`. §11: `process.env` is read through `ConfigService` but for the worker's processor options. §15.2's rate limits gain `POST /pipelines` and the two API-key routes. |

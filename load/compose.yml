@@ -1,0 +1,170 @@
+# The box the load tests run on (TECH_SPEC §15.3): the API, two workers and
+# Redis share two pinned cores and 4 GB, as on the smallest VPS phase 11 buys;
+# Postgres has cores of its own, as a managed database would, and k6 too, so
+# making the load does not spend the box's CPU. A project of its own, with its
+# own database and Redis, so a run leaves the development data alone and
+# `down -v` throws it all away.
+#
+#   docker compose -f load/compose.yml up -d --build --wait
+#   docker compose -f load/compose.yml run --rm seed
+#   docker compose -f load/compose.yml down -v
+name: relay-load
+
+x-box: &box
+  cpuset: '0,1'
+
+x-app: &app
+  <<: *box
+  image: relay-api:load
+  build:
+    context: ..
+    target: runtime
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+    redis:
+      condition: service_healthy
+  restart: 'no'
+  environment: &app-env
+    LOG_LEVEL: info
+    DATABASE_URL: postgresql://relay:relay@postgres:5432/relay
+    REDIS_URL: redis://redis:6379
+    # MOCK and CHARGE touch neither S3 nor a model. These only let the
+    # processes start, which resolve credentials at boot: placeholders that
+    # open nothing.
+    AWS_REGION: eu-central-1
+    S3_BUCKET: relay-load-unused
+    AWS_ACCESS_KEY_ID: load-box-none
+    AWS_SECRET_ACCESS_KEY: load-box-none
+    LLM_PROVIDER: fake
+    # The app's defaults unless a run sets them (load/ceiling.sh raises them
+    # to see what binds after the worker's slots). Only workers read the
+    # concurrency.
+    WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-5}
+    DATABASE_POOL_MAX: ${DATABASE_POOL_MAX:-10}
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    cpuset: '2-5'
+    environment:
+      POSTGRES_USER: relay
+      POSTGRES_PASSWORD: relay
+      POSTGRES_DB: relay
+    ports:
+      - '5433:5432'
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U relay -d relay']
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    <<: *box
+    image: redis:7-alpine
+    mem_limit: 512m
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
+  # The release step: the schema is brought up to date before either process
+  # starts, as phase 11 does it.
+  migrate:
+    image: relay-api:migrate
+    build:
+      context: ..
+      target: migrate
+    environment:
+      DATABASE_URL: postgresql://relay:relay@postgres:5432/relay
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *app
+    command: ['node', 'dist/main.js']
+    mem_limit: 1g
+    environment:
+      <<: *app-env
+      PORT: '3000'
+      METRICS_PORT: '9464'
+      # Not secrets: they sign tokens for a box that lives for one run.
+      JWT_ACCESS_SECRET: load-box-only-access-secret-not-a-real-one
+      JWT_REFRESH_SECRET: load-box-only-refresh-secret-not-a-real-one
+    ports:
+      - '3100:3000'
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://localhost:3000/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # Their metrics are for k6 inside the box, so no port is published.
+  worker-1:
+    <<: *app
+    command: ['node', 'dist/worker.js']
+    mem_limit: 1g
+    environment:
+      <<: *app-env
+      METRICS_PORT: '9464'
+
+  worker-2:
+    <<: *app
+    command: ['node', 'dist/worker.js']
+    mem_limit: 1g
+    environment:
+      <<: *app-env
+      METRICS_PORT: '9464'
+
+  # The accounts, each with a write key, written to results/accounts.json for
+  # k6; load/run.sh sets how many. Uses the app's own key minting.
+  seed:
+    image: relay-api:load
+    profiles: [tools]
+    command: ['node', 'load/seed.mjs']
+    working_dir: /app
+    environment:
+      DATABASE_URL: postgresql://relay:relay@postgres:5432/relay
+    volumes:
+      - .:/app/load
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # After a run: waits for the drain and checks the targets only the database
+  # can answer (load/collect.mjs).
+  collect:
+    image: relay-api:load
+    profiles: [tools]
+    command: ['node', 'load/collect.mjs']
+    working_dir: /app
+    environment:
+      DATABASE_URL: postgresql://relay:relay@postgres:5432/relay
+    volumes:
+      - .:/app/load
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  k6:
+    image: grafana/k6:2.4.0
+    profiles: [tools]
+    cpuset: '6-9'
+    working_dir: /load
+    volumes:
+      - .:/load
+    environment:
+      RELAY_URL: http://api:3000
+      RELAY_METRICS_URL: http://api:9464/metrics
+      RELAY_WORKER_METRICS_URLS: http://worker-1:9464/metrics http://worker-2:9464/metrics
+
+volumes:
+  pgdata:

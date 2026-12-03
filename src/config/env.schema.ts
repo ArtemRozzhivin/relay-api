@@ -72,6 +72,10 @@ export const sharedEnvSchema = z.object({
     .enum(['fatal', 'error', 'warn', 'info', 'debug', 'trace', 'silent'])
     .default('info'),
   DATABASE_URL: z.url({ protocol: /^postgres(ql)?$/ }),
+  // Connections this process may hold. Every process holds its own, so the
+  // API's and each worker's together must stay under Postgres's
+  // max_connections (100 by default). 10 is pg's own default.
+  DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
   REDIS_URL: z.url({ protocol: /^rediss?$/ }),
   JOB_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(20).default(5),
   AWS_REGION: z.string().min(1),

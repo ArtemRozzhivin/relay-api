@@ -509,32 +509,54 @@ Each step is motivated by the failure of the one before it.
 
 ### Tasks
 
-- [ ] **10.1 · Fix numeric targets first** — p95 submit latency, throughput, max queue depth, drain time.
+- [x] **10.1 · Fix numeric targets first** — p95 submit latency, throughput, max queue depth, drain time.
+  Written in §15.3 with the box they hold on and the four scenarios they are measured in.
   ```
   _A target chosen after seeing the result is not a target._
   ```
-- [ ] **10.2 · k6 scenarios** — sustained submit, burst, and a mixed job-type profile.
+- [x] **10.2a · The box** (§15.3) — the API, two workers and Redis on two pinned cores and 4 GB,
+  Postgres apart, from 11.1's Dockerfile, built here so what is measured is what ships; 100
+  accounts seeded with API keys.
+- [x] **10.2b · k6 scenarios** — sustained submit, burst, and a mixed job-type profile, on the box.
+  `load/run.sh <scenario>` runs one on a fresh box; k6 and `load/collect.mjs` check the targets.
+  Tried at reduced load only.
   ```
   _Different shapes expose different bottlenecks._
   ```
-- [ ] **10.3 · Run A9** — kill a worker mid-run under sustained load; A2 and A3 must still hold.
+- [x] **10.3 · Run A9** — kill a worker mid-run under sustained load; A2 and A3 must still hold.
+  Held at full size: 30 001 jobs all ended, 6 000 side effects for 6 000 charges, 3 jobs retried.
+  The four runs and every target's measurement are in §15.3's results.
   ```
   _Correctness claims are unproven until they are contended._
   ```
-- [ ] **10.4 · Scale to ≥2 worker instances**; confirm no job is processed twice.
+- [x] **10.4 · Scale to ≥2 worker instances**; confirm no job is processed twice. Two workers in
+  every run: across 62 402 jobs none was claimed twice, the kill's 3 retries aside.
   ```
   _Single-worker runs cannot detect a broken claim guard._
   ```
-- [ ] **10.5 · Observe connection-pool behaviour** and queue backpressure.
+- [x] **10.5a · Observe connection-pool behaviour: the tooling.** Each process reports its pool,
+  sized by `DATABASE_POOL_MAX`; k6 samples them; `load/ceiling.sh` steps the rate up. The full runs
+  left the box mostly idle at 50 a second, so the ceiling is the rate at which a target breaks;
+  the method is in §15.3, written before its runs.
+- [x] **10.5b · The ceiling and queue backpressure** — both sweeps of §15.3's _The ceiling_, and
+  where the excess goes past it. 100 a second as built, the workers' slots the limit; 300 with 20
+  slots a worker, the API's one process the limit. Past it the excess waits in the queue or slows
+  the submit, and nothing is lost; D34, refusing work on a deep backlog, is deferred.
   ```
   _Pool exhaustion is the usual first ceiling._
   ```
-- [ ] **10.6 · Resolve D6a** (queue split) from measurements, and repeat **D10**'s (decided in PC on a
-  12-core machine) on the target host.
+- [x] **10.6a · Resolve D6a** (queue split) from measurements. Measured: `CHARGE` waited p95 92.9 s
+  behind slow `MOCK` jobs, over the 5 s trigger. Not split, by the owner's call: those are the
+  test types, and the API does not change in phase 10. Reopened when a real type (images,
+  imports) is measured waiting behind another (§8.1).
+- [x] **10.6b · Repeat D10** (decided in PC on a 12-core machine) on the target host: A18 with the
+  worker on the box's two cores. Three runs: no stall or retry, the event loop at most 48 ms late;
+  concurrency 5 holds. `RELAY_WORKER_CPUSET` runs an assertion's worker that way.
   ```
   _Both triggers are defined as measurements, not opinions._
   ```
-- [ ] **10.7 · Prune published `Outbox` rows.** The relay's query stays fast — the partial index
+- [ ] **10.7 · Prune published `Outbox` rows.** _Deferred 2026-12-01: a code change, and phase 10
+  changes no code for now; picked up later._ The relay's query stays fast — the partial index
   `Outbox_pending_idx` holds only unpublished rows — but published rows are never deleted, so the
   table itself grows for the life of the system.
   ```
@@ -544,9 +566,10 @@ Each step is motivated by the failure of the one before it.
 
 ### Done when
 
-- [ ] The targets from 10.1 are met, or the gap is documented
-- [ ] **A9 passes**
-- [ ] D6a is closed and D10 re-measured on the target host, with numbers attached
+- [x] The targets from 10.1 are met, or the gap is documented — every one met but D6a, documented
+- [x] **A9 passes**
+- [x] D6a is closed and D10 re-measured on the target host, with numbers attached — D6a measured
+  and not split (§8.1); D10 holds on two cores
 
 ---
 
@@ -558,6 +581,7 @@ Each step is motivated by the failure of the one before it.
 ### Tasks
 
 - [ ] **11.1 · Multi-stage Dockerfile**, non-root user, config from the environment only.
+  Built in M10 (10.2a), for the box the load runs on; here it ships.
   ```
   _One image runs in any environment; nothing baked in._
   ```
@@ -569,7 +593,9 @@ Each step is motivated by the failure of the one before it.
   ```
   _A reverse proxy without the certificate ceremony._
   ```
-- [ ] **11.4 · API + worker via compose** on the box; managed Postgres; restart policies.
+- [ ] **11.4 · API + worker via compose** on the box; managed Postgres; restart policies. Redis
+  runs on the box too, beside them, as M10's load test assumed: it holds no work Postgres does not
+  (a lost queue entry is dead-lettered by the sweep and re-driven), so it needs no managed backups.
   ```
   _Self-hosting the app keeps ops in scope; a managed DB owns durability and backups._
   ```
@@ -596,6 +622,11 @@ Each step is motivated by the failure of the one before it.
   account, counted from the cost each job records, before it gets a key; or it stays on the fake.
   ```
   _A key on a public server with no per-account limit lets any sign-up spend the owner's money._
+  ```
+- [ ] **11.10 · Run A18 once on the VPS** — image batches on the real host's cores, where M10's box
+  only stood in for them (D10, §15.3).
+  ```
+  _Two pinned cores in a laptop's VM are a model of a 2-vCPU server, not one._
   ```
 
 ### Done when

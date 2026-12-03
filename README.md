@@ -140,7 +140,43 @@ worker, so it needs the stack running, as the assertions do. It costs about two 
 | Assertions  | `npm run test:assertions`  | The guarantees above, with real API and worker processes; ~16 minutes   |
 
 CI runs all three on every pull request. They always use the fake model, whatever `.env` says.
+Set `RELAY_WORKER_CPUSET=0,1` to run the assertions' workers in the load box's image on two pinned
+cores, as a small server would; build it first with `docker compose -f load/compose.yml build api`.
 `npm run test:live` is the one that calls the real one, and only by hand.
+
+## Load tests
+
+The load tests run against _the box_: the API, two workers and Redis pinned to two cores and 4 GB,
+as on a small VPS, in a Docker project of its own with its own database
+([§15.3](docs/TECH_SPEC.md#153-phase-10--written-2026-11-26)).
+
+```bash
+load/run.sh sustained    # 50 submits a second for 10 minutes
+load/run.sh burst        # 2 000 at once
+load/run.sh kill         # sustained, with a worker killed at minute 5
+load/run.sh starvation   # slow jobs, then fast ones behind them
+```
+
+Each run starts a fresh box, seeds accounts with API keys, runs the scenario with k6, waits for
+every job to finish and checks the targets; it exits non-zero when one is missed. The numbers land
+in `load/results/`, with the commit they measured; the runs behind §15.3's results are kept in
+`load/reports/`. To find the highest rate the box holds, try rising rates, two minutes each, until
+one misses a target:
+
+```bash
+load/ceiling.sh 50 75 100 125
+WORKER_CONCURRENCY=20 load/ceiling.sh 100 150 200   # with more of the workers' slots
+```
+
+To use the box by hand:
+
+```bash
+docker compose -f load/compose.yml up -d --build --wait   # build the image, migrate, start
+docker compose -f load/compose.yml run --rm seed          # 100 accounts with API keys
+docker compose -f load/compose.yml down -v                # throw it all away
+```
+
+The box's API answers on port 3100 and its Postgres on 5433.
 
 ## Documentation
 
