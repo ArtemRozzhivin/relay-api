@@ -640,8 +640,9 @@ Each step is motivated by the failure of the one before it.
   ```
   _A key on a public server with no per-account limit lets any sign-up spend the owner's money._
   ```
-- [ ] **11.10 · Run A18 once on the VPS** — image batches on the real host's cores, where M10's box
-  only stood in for them (D10, §15.3).
+- [x] **11.10 · Run A18 once on the VPS** — image batches on the real host's cores, where M10's box
+  only stood in for them (D10, §15.3). **Passed 2026-12-04:** 100 images in 41 s with no stall;
+  the loop at most 168 ms late and Redis 84 ms, with no CPU steal (§15.4).
   ```
   _Two pinned cores in a laptop's VM are a model of a 2-vCPU server, not one._
   ```

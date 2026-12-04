@@ -2850,6 +2850,36 @@ D35 made the database's backups ours. The `backup` service in compose is the Pos
 
 Phase 11's third exit criterion holds.
 
+#### A18 on the server — 11.10, 2026-12-04
+
+M10's box stood in for this host's cores (D10, §15.3). This is the one run on the host itself, at
+`817f0d3`.
+
+- **How it ran:**
+  - The test ran in the build image, which holds the tests, against its own Postgres and Redis
+    on a network of their own.
+  - It used the prod bucket, through the instance role: `fixtures/a18/` and the test account's
+    images, both deleted after.
+  - Production's API and worker were stopped for the run, so the test's pair stood in for them
+    on the same 2 GB. They were started again after.
+- **Passed: 100 of the heaviest images in 5 batches, at concurrency 5, in 41 s.** No stall and no
+  retry.
+- **Event loop:** at most 168 ms late, p99 25 ms.
+- **Redis round trip:** at most 84 ms, p99 34 ms.
+  - Both are three to five times the box's (48 ms and 18 ms), and still under the 1 s target: about
+    a ninetieth of the 15 s a renewal may be late.
+- **A lookup waiting for a libuv thread: at most 991 ms, p99 844 ms.** On 12 cores it was about
+  130 ms. Two cores fill the 4-thread pool, so every image download's DNS lookup starts up to a
+  second late. A renewal does not wait for the pool (D10), so this is not a stall, and A18 does
+  not assert it.
+- **The host during the run:**
+  - The CPU was 79% busy, with **no steal**: the burstable instance had the credits and was not
+    held back.
+  - Memory reached its lowest at 266 MB available, and swap at most 263 MB in use. The test's own
+    process and its Postgres and Redis came on top of what production holds.
+
+D10's re-measurement on the target host is done: concurrency 5, with renders in-process, holds.
+
 ---
 
 ## 16. Open decisions register
@@ -2880,7 +2910,7 @@ to settle it.
 | D8 | ~~Who emits the WS event; how it crosses the process boundary~~ | — | **DECIDED 2026-10-26** — the worker `PUBLISH`es a domain event to `relay:job-updated`; the API subscribes on a duplicated connection and fans out to `user:<userId>`. §9.3 |
 | D6a | One queue, or one per job type | A real job type measured waiting behind another for longer than its caller accepts | 10 — **decided for `ai.enrich`** (PD): `relay-ai`, forced by the provider's rate limit. The rest **measured and not split** (2026-12-01): `CHARGE` waited p95 92.9 s behind `MOCK`, but those are the test types. §8.1 |
 | D3b | Add an explicit `RETRYING` state? | The status stream proves unreadable without distinguishing "never run" from "waiting after failure #2" | 7 |
-| D10 | ~~Worker concurrency tuning; sandboxed processors~~ | Measured event-loop blocking in the worker | **DECIDED 2026-11-09** — concurrency 5, renders in-process; image work leaves the event loop alone, measured below. **Re-measured 2026-12-01** on the box's two cores: holds, the loop at most 48 ms late |
+| D10 | ~~Worker concurrency tuning; sandboxed processors~~ | Measured event-loop blocking in the worker | **DECIDED 2026-11-09** — concurrency 5, renders in-process; image work leaves the event loop alone, measured below. **Re-measured 2026-12-01** on the box's two cores: holds, the loop at most 48 ms late. **On the server 2026-12-04** (`t4g.small`): holds, loop at most 168 ms, Redis 84 ms, no stall. §15.4 |
 | D11 | ~~A dead-letter re-drive API beyond `POST /jobs/:id/retry`~~ | The first real dead letter that needs bulk handling | **DECIDED** — filtered, bounded per call, published through the outbox. Inspection **built 2026-11-18**: `GET /jobs/dead-letters` |
 | D12 | Status cache in Redis | A **measured** slow `GET /jobs/:id`. Never before | — |
 | D13 | socket.io Redis adapter + sticky sessions | A second API instance | 11 |
@@ -3285,6 +3315,7 @@ A spec line that survives contact with code should be **edited, not defended**.
 | 2026-10-28 | §9.2 — `job.updated` carries `progress`, and progress emits are throttled to one per job per 500 ms with the last one always sent. The window governs the database write too: one clock, one staleness window, and it also bounds the write amplification a client could ask for with `steps: 100`. A12b registered for both halves. |
 | 2026-10-28 | §5, §6.2, §9.2, D22 — `CANCELLED` and `cancelRequested` added, with `POST /jobs/:id/cancel`. The API may finish only a `QUEUED` job; a `RUNNING` one is finished by the worker when its handler stops at a boundary. The worker checks the flag before claiming, so a cancel never strands a job and a retry never re-runs a cancelled handler. A cancel of a job that already succeeded or was dead-lettered is `409 JOB_ALREADY_FINISHED`; only an already-cancelled job answers `202`. §4.3's `progress` row corrected to `<=`. |
 | 2026-10-28 | §6.2, §14, D11 — **decided**: `POST /jobs/retry` re-drives dead letters by type, error code and dead-letter window, one bounded batch per call, writing outbox rows in the same transaction so the relay publishes them. A5c registered. The dead-letter error codes are one list the worker's writes are checked against at compile time. |
+| 2026-12-04 | §15.4, §16 — 11.10: A18 on the server, at `817f0d3`. It passed: 100 of the heaviest images in 41 s, with no stall and no retry. The event loop was at most 168 ms late and Redis took at most 84 ms, three to five times the box's but well under 1 s. A DNS lookup waited up to 991 ms for a libuv thread, since two cores fill the pool; that does not delay a renewal and is not asserted. The CPU was 79% busy with no steal. D10 holds on the target host. |
 | 2026-12-04 | §15.4 — 11.7: a backup restored. The server's dump of 32 499 bytes, holding an account, 6 jobs and 3 products, went into a new, empty Postgres in 3 s, and all 10 tables matched the live database by row count and checksum. The comparison was shown to catch one renamed product. The backup image stops with `SIGTERM`: it inherited the Postgres image's `SIGINT`, which the shell held until its sleep ended, so every stop ended in a kill after the timeout. |
 | 2026-12-04 | §15.4 — deployed at `https://relay-jobs.duckdns.org`, at `04e8e1c`. HTTPS carries a Let's Encrypt certificate. A job, an upload to the prod bucket through the instance role, and an import that read it back all finished. A reboot brought every service back with none restarted: SSH answered 9 s after the command, `/ready` 6 s later, and the data was still there. `ufw` does not guard Docker's published ports, so the security group is their boundary. |
 | 2026-12-04 | §15, §15.4, §16 — phase 11's detail, written as it starts. The host is an AWS `t4g.small` in Frankfurt: free until the end of 2026, then about $20 a month, and in the bucket's region. **D35 decided:** Postgres runs on the server, not managed. Neon's free hours run out by day 17 under the outbox relay's once-a-second read, so backups and the restore are ours. `deploy/compose.yml` runs Caddy, the API, a worker, Redis and Postgres, with only Caddy published, the API trusting Caddy's private address, and S3 opened by the instance's role. It was rehearsed on the laptop: HTTPS, a job end to end, WebSockets through Caddy, a forged `X-Forwarded-For` ignored, a worker restarted after it exited, and 400 MB used idle. |
