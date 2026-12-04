@@ -613,14 +613,16 @@ Each step is motivated by the failure of the one before it.
   ```
   _A start command that exits is a crash loop; build has no database._
   ```
-- [ ] **11.6 · Second API instance** → resolve **D13** and D8's multi-instance half.
+- [ ] **11.6 · Second API instance** → resolve **D13** and D8's multi-instance half. **Not done,
+  decided 2026-12-04:** one API instance serves the demo, and the server has 2 GB. D13 stays
+  deferred until a second instance is needed.
   ```
   _socket.io needs the Redis adapter **plus** websocket-only transport or sticky routing._
   ```
-- [ ] **11.7 · Backup and a rehearsed restore.** Ours since D35: a nightly `pg_dump` to S3, and a
+- [x] **11.7 · Backup and a rehearsed restore.** Ours since D35: a nightly `pg_dump` to S3, and a
   restore into an empty database, timed. `backup` in `deploy/compose.yml` and its scripts in
-  `deploy/backup/`, built and tested on the laptop 2026-12-04 (§15.4); the rehearsal on the server
-  follows.
+  `deploy/backup/`. **Rehearsed on the server 2026-12-04:** a 32 KB dump restored in 3 s, with
+  all 10 tables equal by count and checksum (§15.4).
   ```
   _An unrehearsed backup is a hypothesis._
   ```
@@ -648,7 +650,7 @@ Each step is motivated by the failure of the one before it.
 
 - [x] The API answers over HTTPS on a real domain — `relay-jobs.duckdns.org`, 2026-12-04
 - [x] A reboot brings both processes back unattended — 2026-12-04, none restarted
-- [ ] A restore from backup has been performed at least once
+- [x] A restore from backup has been performed at least once — 2026-12-04, every table equal
 
 ### After M11 — found 2026-12-04
 

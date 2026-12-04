@@ -4,5 +4,9 @@
 FROM postgres:17.11-alpine
 RUN apk add --no-cache aws-cli
 COPY --chmod=755 backup.sh restore.sh schedule.sh /usr/local/bin/
+# The Postgres image stops with SIGINT, which the shell holds until its
+# sleep ends, up to a day away, so every stop waited out Docker's timeout and
+# ended in a kill. SIGTERM ends it at once.
+STOPSIGNAL SIGTERM
 USER postgres
 CMD ["schedule.sh"]
