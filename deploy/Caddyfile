@@ -1,0 +1,11 @@
+# The name comes from the environment (deploy/.env), so this one file serves
+# the real domain on the server, with a Let's Encrypt certificate, and
+# localhost in a rehearsal, where Caddy signs with an authority of its own.
+#
+# Caddy sets X-Forwarded-For to the address it saw and drops what a client
+# sent, which is what TRUST_PROXY in compose.yml relies on. WebSockets pass
+# through reverse_proxy as they are.
+{$RELAY_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy api:3000
+}

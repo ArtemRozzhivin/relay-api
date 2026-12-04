@@ -593,13 +593,20 @@ Each step is motivated by the failure of the one before it.
   ```
   _A reverse proxy without the certificate ceremony._
   ```
-- [ ] **11.4 · API + worker via compose** on the box; managed Postgres; restart policies. Redis
-  runs on the box too, beside them, as M10's load test assumed: it holds no work Postgres does not
-  (a lost queue entry is dead-lettered by the sweep and re-driven), so it needs no managed backups.
+- [ ] **11.4 · API + worker via compose** on the box; restart policies. Redis runs on the box too,
+  beside them, as M10's load test assumed: it holds no work Postgres does not (a lost queue entry
+  is dead-lettered by the sweep and re-driven), so it needs no managed backups. **Postgres too
+  (D35, 2026-12-04)**, where this said managed: Neon's free hours run out by day 17 under the
+  outbox relay's once-a-second read, and the other managed options cost money. The host is a
+  `t4g.small` in Frankfurt (§15.4). `deploy/compose.yml` was **rehearsed on the laptop on
+  2026-12-04**, and the server follows 11.2.
   ```
-  _Self-hosting the app keeps ops in scope; a managed DB owns durability and backups._
+  _Self-hosting the app keeps ops in scope; with the database on the box, its backups are ours
+  too._
   ```
-- [ ] **11.5 · Migrations as a release step**, never at image build.
+- [ ] **11.5 · Migrations as a release step**, never at image build. `migrate` in
+  `deploy/compose.yml` runs once per `up`, before the API and the worker start. Rehearsed
+  2026-12-04.
   ```
   _A start command that exits is a crash loop; build has no database._
   ```
@@ -607,7 +614,8 @@ Each step is motivated by the failure of the one before it.
   ```
   _socket.io needs the Redis adapter **plus** websocket-only transport or sticky routing._
   ```
-- [ ] **11.7 · Backup and a rehearsed restore.**
+- [ ] **11.7 · Backup and a rehearsed restore.** Ours since D35: a nightly `pg_dump` to S3, and a
+  restore into an empty database, timed.
   ```
   _An unrehearsed backup is a hypothesis._
   ```
@@ -634,6 +642,44 @@ Each step is motivated by the failure of the one before it.
 - [ ] The API answers over HTTPS on a real domain
 - [ ] A reboot brings both processes back unattended
 - [ ] A restore from backup has been performed at least once
+
+### After M11 — found 2026-12-04
+
+Found while rehearsing the deploy and refreshing the dashboard's guide (`relay-front/docs/relay/`).
+None blocks the deploy. Each one that changes the contract is mirrored in that guide.
+
+- [ ] **Small fixes**
+  - `TRUST_PROXY=false` or blank stops the API at boot. The schema reads both as unset, but
+    `ConfigService` then falls back to the raw string, which Express refuses
+    (`src/config/env.schema.ts:41`, `src/configure-app.ts:36`).
+  - Emails are not lowercased, so `Bob@x.com` and `bob@x.com` are two accounts
+    (`src/auth/auth.schema.ts`).
+  - `JOB_MAX_ATTEMPTS` is validated but never read; the submit default of 5 is hard-coded
+    (`src/jobs/jobs.schema.ts:60`).
+  - `TooManyApiKeysError` says "At most 1 API keys".
+  - `GET /` still answers "Hello World".
+  - `.env.example` names `CORS_ORIGINS=http://localhost:3000`; the dashboard runs on 3001.
+- [ ] **The written contract**
+  - The OpenAPI introduction (`src/docs/api-docs.ts`) says refresh needs a token, offers a `GET`
+    on uploads, leaves `details` out of the error shape, and calls every list newest first.
+  - TECH_SPEC disagrees with the code on:
+    - logout (it revokes every session, from the access token);
+    - the bulk retry's caps (`ai.enrich` included);
+    - `POST /jobs`'s answer (the full job and `replayed`);
+    - a `read` key on uploads;
+    - a role change (it reaches the token at the next refresh too);
+    - `JOB_MAX_ATTEMPTS`.
+- [ ] **What the dashboard lacks**, worked around in its guide for now:
+  - `/auth/me`; refresh returns no user;
+  - `type` and `pipelineId` on `job.updated`;
+  - `GET /pipelines`, and a `pipelineId` filter on `/jobs`;
+  - product search and a total;
+  - password change and reset;
+  - a Claude outage that reaches its owner as more than "Internal error".
+- [ ] **Sign-in through the dashboard's server.** If the dashboard signs users in from its own
+  server, every user shares that server's address and its 10 logins a minute. Decide when the
+  dashboard's host is: Caddy trusting that server's `X-Forwarded-For`, or the browser calling the
+  API itself.
 
 ---
 

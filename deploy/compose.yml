@@ -1,0 +1,155 @@
+# Relay in production (TECH_SPEC §15.4): one server runs all of it. Caddy
+# terminates HTTPS in front of the API; a worker, Redis and Postgres sit
+# beside them on the project's own network, where only Caddy is published.
+# Run from this folder on the server, with its .env beside it (.env.example):
+#
+#   docker compose up -d --build --wait
+#
+# Every long-running service restarts itself, and Docker starts them again at
+# boot, so a reboot needs no one. rehearsal.env runs the same file on a laptop.
+name: relay
+
+# Docker keeps every line a container prints, forever, by default; on a
+# small server's disk that is the one thing guaranteed to fill it.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: '3'
+
+x-app: &app
+  image: relay-api:runtime
+  build:
+    context: ..
+    target: runtime
+  restart: unless-stopped
+  logging: *logging
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+    redis:
+      condition: service_healthy
+
+x-app-env: &app-env
+  LOG_LEVEL: ${LOG_LEVEL:-info}
+  DATABASE_URL: postgresql://relay:${POSTGRES_PASSWORD:?set in .env}@postgres:5432/relay
+  REDIS_URL: redis://redis:6379
+  AWS_REGION: ${AWS_REGION:?set in .env}
+  S3_BUCKET: ${S3_BUCKET:?set in .env}
+  # Empty on the server, where the SDK reads the instance's IAM role instead:
+  # it treats an empty key as none. A laptop has no role, so a rehearsal
+  # passes placeholders.
+  AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+  AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+  # Until 11.9 decides what a public deployment may spend on a model.
+  LLM_PROVIDER: fake
+
+services:
+  caddy:
+    image: caddy:2.11.9-alpine
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 128m
+    ports:
+      - '${HTTP_PORT:-80}:80'
+      - '${HTTPS_PORT:-443}:443'
+      - '${HTTPS_PORT:-443}:443/udp'
+    environment:
+      RELAY_DOMAIN: ${RELAY_DOMAIN:?set in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # The certificates. Lost, Caddy asks Let's Encrypt again, which allows
+      # only a few for one name a week.
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      api:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:17.11-alpine
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 384m
+    environment:
+      POSTGRES_USER: relay
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
+      POSTGRES_DB: relay
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U relay -d relay']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:7.4.11-alpine
+    restart: unless-stopped
+    logging: *logging
+    mem_limit: 256m
+    # Below the container's limit, so a full Redis refuses writes, which the
+    # outbox retries, rather than being killed. noeviction is BullMQ's
+    # requirement: an evicted key is a job lost without a trace.
+    command:
+      ['redis-server', '--maxmemory', '200mb', '--maxmemory-policy', 'noeviction']
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # The release step: the schema is brought up to date before either process
+  # starts, and a failed migration stops the release there (§15, phase 11).
+  migrate:
+    image: relay-api:migrate
+    build:
+      context: ..
+      target: migrate
+    restart: 'no'
+    logging: *logging
+    environment:
+      DATABASE_URL: postgresql://relay:${POSTGRES_PASSWORD:?set in .env}@postgres:5432/relay
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    <<: *app
+    command: ['node', 'dist/main.js']
+    mem_limit: 512m
+    environment:
+      <<: *app-env
+      PORT: '3000'
+      JWT_ACCESS_SECRET: ${JWT_ACCESS_SECRET:?set in .env}
+      JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:?set in .env}
+      CORS_ORIGINS: ${CORS_ORIGINS:-}
+      # Every connection comes from Caddy: the API publishes no port, so only
+      # a container on this network, in a private range, can reach it.
+      TRUST_PROXY: uniquelocal
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://localhost:3000/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
+      interval: 5s
+      timeout: 3s
+      retries: 30
+
+  # A18 measured a worker at up to 1 GB through image batches, so it gets
+  # most of the room; the server's swap covers a peak meeting the rest.
+  worker:
+    <<: *app
+    command: ['node', 'dist/worker.js']
+    mem_limit: 1g
+    environment:
+      <<: *app-env
+
+volumes:
+  pgdata:
+  redis-data:
+  caddy-data:
+  caddy-config:
