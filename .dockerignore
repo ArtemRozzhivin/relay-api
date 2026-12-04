@@ -13,3 +13,6 @@ coverage
 docs
 load/results
 load/reports
+# The server's deploy/.env holds production's secrets, and the build stage
+# copies the whole context; the image needs nothing from here.
+deploy
