@@ -580,33 +580,36 @@ Each step is motivated by the failure of the one before it.
 
 ### Tasks
 
-- [ ] **11.1 · Multi-stage Dockerfile**, non-root user, config from the environment only.
-  Built in M10 (10.2a), for the box the load runs on; here it ships.
+- [x] **11.1 · Multi-stage Dockerfile**, non-root user, config from the environment only.
+  Built in M10 (10.2a), for the box the load runs on; here it ships. Built on the server
+  2026-12-04.
   ```
   _One image runs in any environment; nothing baked in._
   ```
-- [ ] **11.2 · Provision the VPS** — Ubuntu, non-root user, SSH keys, `ufw`.
+- [x] **11.2 · Provision the VPS** — Ubuntu, non-root user, SSH keys, `ufw`. Done 2026-12-04 on an
+  EC2 `t4g.small`: SSH from one address, with the key only; Docker; 2 GB of swap; IMDSv2 (§15.4).
   ```
   _The firewall is the boundary the PaaS used to own._
   ```
-- [ ] **11.3 · Caddy in front** — automatic HTTPS, a real domain.
+- [x] **11.3 · Caddy in front** — automatic HTTPS, a real domain. `relay-jobs.duckdns.org`, a free
+  name, with a Let's Encrypt certificate (2026-12-04).
   ```
   _A reverse proxy without the certificate ceremony._
   ```
-- [ ] **11.4 · API + worker via compose** on the box; restart policies. Redis runs on the box too,
+- [x] **11.4 · API + worker via compose** on the box; restart policies. Redis runs on the box too,
   beside them, as M10's load test assumed: it holds no work Postgres does not (a lost queue entry
   is dead-lettered by the sweep and re-driven), so it needs no managed backups. **Postgres too
   (D35, 2026-12-04)**, where this said managed: Neon's free hours run out by day 17 under the
   outbox relay's once-a-second read, and the other managed options cost money. The host is a
-  `t4g.small` in Frankfurt (§15.4). `deploy/compose.yml` was **rehearsed on the laptop on
-  2026-12-04**, and the server follows 11.2.
+  `t4g.small` in Frankfurt (§15.4). `deploy/compose.yml` was rehearsed on the laptop and
+  **deployed on 2026-12-04**. A reboot brought every service back with none restarted.
   ```
   _Self-hosting the app keeps ops in scope; with the database on the box, its backups are ours
   too._
   ```
-- [ ] **11.5 · Migrations as a release step**, never at image build. `migrate` in
-  `deploy/compose.yml` runs once per `up`, before the API and the worker start. Rehearsed
-  2026-12-04.
+- [x] **11.5 · Migrations as a release step**, never at image build. `migrate` in
+  `deploy/compose.yml` runs once per `up`, before the API and the worker start. Applied every
+  migration on the server's empty database, 2026-12-04.
   ```
   _A start command that exits is a crash loop; build has no database._
   ```
@@ -619,7 +622,9 @@ Each step is motivated by the failure of the one before it.
   ```
   _An unrehearsed backup is a hypothesis._
   ```
-- [ ] **11.8 · The prod bucket** — set up as §13.4 does the dev one, with its own IAM user
+- [x] **11.8 · The prod bucket** — `relay-prod-s3-bucket`, 2026-12-04, opened by the instance's IAM
+  role `relay-prod-server` rather than a user's keys. The CORS rule waits for a deployed dashboard.
+  As written: set up as §13.4 does the dev one, with its own IAM user
   (`s3:ListBucket` included), plus a CORS rule for the dashboard's origin once PG serves one.
   ```
   _Without ListBucket a missing key answers 403, and a submit naming an expired upload fails
@@ -639,8 +644,8 @@ Each step is motivated by the failure of the one before it.
 
 ### Done when
 
-- [ ] The API answers over HTTPS on a real domain
-- [ ] A reboot brings both processes back unattended
+- [x] The API answers over HTTPS on a real domain — `relay-jobs.duckdns.org`, 2026-12-04
+- [x] A reboot brings both processes back unattended — 2026-12-04, none restarted
 - [ ] A restore from backup has been performed at least once
 
 ### After M11 — found 2026-12-04

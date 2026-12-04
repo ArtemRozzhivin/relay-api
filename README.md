@@ -180,6 +180,9 @@ The box's API answers on port 3100 and its Postgres on 5433.
 
 ## Deployment
 
+**Live at [relay-jobs.duckdns.org](https://relay-jobs.duckdns.org/docs)**, where the API reference
+is served at `/docs`.
+
 One server runs everything from [`deploy/compose.yml`](deploy/compose.yml): Caddy for HTTPS, the
 API, a worker, Redis and Postgres. Only Caddy is reachable from outside
 ([§15.4](docs/TECH_SPEC.md#154-phase-11--written-2026-12-04)). On the server, from `deploy/`, with
