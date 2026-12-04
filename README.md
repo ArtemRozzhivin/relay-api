@@ -178,6 +178,32 @@ docker compose -f load/compose.yml down -v                # throw it all away
 
 The box's API answers on port 3100 and its Postgres on 5433.
 
+## Deployment
+
+**Live at [relay-jobs.duckdns.org](https://relay-jobs.duckdns.org/docs)**, where the API reference
+is served at `/docs`.
+
+One server runs everything from [`deploy/compose.yml`](deploy/compose.yml): Caddy for HTTPS, the
+API, a worker, Redis and Postgres. Only Caddy is reachable from outside
+([§15.4](docs/TECH_SPEC.md#154-phase-11--written-2026-12-04)). On the server, from `deploy/`, with
+a `.env` made from [`deploy/.env.example`](deploy/.env.example):
+
+```bash
+docker compose up -d --build --wait   # build, migrate, start; again after a pull to release
+docker compose exec backup backup.sh  # a backup now; one runs every night at 03:00 UTC anyway
+```
+
+Backups go to the bucket under `backups/`, and `restore.sh latest` reads the newest back into an
+empty database ([`deploy/backup/`](deploy/backup)).
+
+To try the same file on a laptop first, with `localhost` and placeholder secrets:
+
+```bash
+docker compose -f deploy/compose.yml --env-file deploy/rehearsal.env up -d --build --wait
+curl -k https://localhost:8443/health
+docker compose -f deploy/compose.yml --env-file deploy/rehearsal.env down -v
+```
+
 ## Documentation
 
 - [`docs/TECH_SPEC.md`](docs/TECH_SPEC.md): what the system does and why: the data model, the

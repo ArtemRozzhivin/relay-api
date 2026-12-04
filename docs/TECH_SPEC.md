@@ -2157,7 +2157,7 @@ Specifying them now would produce prose that is wrong by the time it is used.
 | **8 · Observability & hardening** | Prometheus `/metrics` from both processes: queue depth, duration histogram, failure rate, dead-letter count. Rate limiting, per-account caps on S3-backed work (D32), `trust proxy`, helmet, CORS allowlist, body limits. Dead-letter inspection and re-drive | Queue depth observably rises and drains under load; one job's full story is retrievable from logs by `correlationId` alone | **§15.2** |
 | **9 · Test harness & CI** | The shared harness, fixtures and CI — **not** the tests themselves, which are written with the code throughout (§14). A1–A7 become automated cases including process kill/restart | `npm run test:all` reproduces every reliability assertion with no manual steps; CI green from a clean checkout | **§15.1** |
 | **10 · Load** | k6 scenarios and A9 under sustained load with ≥2 workers. Numeric targets fixed **before** the run | Targets met or the gap documented; D6a closed with measurements attached, D10's repeated on the target host | **§15.3** |
-| **11 · Deploy** | One VPS: Docker running API + worker, Caddy for auto-HTTPS, `ufw`, managed Postgres, restart policies, migrations as a release step. Multi-instance socket.io (D13) becomes real here | HTTPS on a real domain; a reboot restores both processes unattended; a restore from backup has been rehearsed | Start of phase 11 |
+| **11 · Deploy** | One VPS: Docker running API + worker, Caddy for auto-HTTPS, `ufw`, Postgres beside them (D35, was managed), restart policies, migrations as a release step. Multi-instance socket.io (D13) becomes real here | HTTPS on a real domain; a reboot restores both processes unattended; a restore from backup has been rehearsed | **§15.4** |
 
 **Note for phase 8:** `@nestjs/throttler` 6.5.0 declares peers stopping at Nest 11. Re-verify its
 support at that point rather than pinning the assumption now. **Re-verified 2026-11-12:** 6.7.1
@@ -2691,6 +2691,195 @@ into the submit's own answer: p99 418 ms, the slowest 1 s, the queue under 30. A
 held in every run, 270 006 jobs, and no submit failed. Relay keeps accepting past its ceiling; D34
 defers refusing work until a backlog could matter.
 
+### 15.4 Phase 11 — written 2026-12-04
+
+One server runs Relay, sized for a portfolio demo at the lowest price that holds it. It is idle
+most of the time and makes no promise of uptime.
+
+#### The host
+
+- **AWS EC2 `t4g.small` in `eu-central-1`.** Two Graviton vCPUs and 2 GB. Free under AWS's T4g
+  trial until 2026-12-31. After that, about $14 a month, plus $3.65 for its public IPv4 address
+  and about $2 for a 20 GB gp3 disk. It sits in the bucket's region, so its S3 traffic costs
+  nothing.
+- **ARM, like the Macs the image is built on.** The image M10 measured runs on it unchanged.
+- **Smaller than M10's box, and burstable.** It has 2 GB where the box had 4, and its CPU
+  averages 20% of its two cores before it spends credits. §15.3's ceiling describes the box, not
+  this host. 11.10 runs A18 on it once.
+- **`t4g.micro` (1 GB) refused.** The five services take about 400 MB idle, measured below; a
+  worker reaches 1 GB in A18's image batches; and the system and Docker need about 300 MB.
+- **The name is a free DuckDNS subdomain; no domain is bought.** Let's Encrypt's HTTP-01 challenge
+  needs only port 80 open and the name pointing at the server. An Elastic IP keeps that address
+  through a stop, at the same $3.65.
+
+#### Postgres on the server — D35
+
+§15's row for phase 11 assumed a managed database. Neon's free plan, the managed option at $0,
+gives 100 CU-hours a month: about 400 hours at its smallest size, counted while the database is
+awake. It sleeps only after 5 idle minutes, and the outbox relay reads it every second (§4.5), so
+it never sleeps; the hours would run out around day 17 of each month. Supabase's free plan keeps
+no backup we can restore and allows two projects. RDS costs about $15 a month once credits end.
+
+So Postgres runs in compose beside the API: it costs $0 and uses about 30 MB idle. What a managed
+database would have owned is now ours: backups and a rehearsed restore (11.7), a nightly
+`pg_dump` to S3. If the server's disk is lost, so is everything written since the last dump.
+
+#### The layout — `deploy/`
+
+| Service | What it is | Published |
+|---|---|---|
+| `caddy` | HTTPS for the domain; `reverse_proxy` to the API, WebSockets included | 80, 443 |
+| `api` | `node dist/main.js`; healthy once `/health` answers | — |
+| `worker` | `node dist/worker.js` | — |
+| `postgres` | 17.11, as development and CI run | — |
+| `redis` | 7.4.11; `maxmemory` 200 MB under its 256 MB cap, `noeviction` | — |
+| `migrate` | `prisma migrate deploy`, once per `up`, before `api` and `worker` (11.5) | — |
+
+- **Only Caddy can be reached from outside.** `/metrics` is not served, since `METRICS_PORT` is
+  unset. The firewall opens 22 to one address, plus 80 and 443 (11.2).
+- **`TRUST_PROXY=uniquelocal`.** Every connection to the API comes from Caddy's private address
+  on the compose network; the API publishes no port, so nothing else can reach it. Caddy writes
+  `X-Forwarded-For` itself and drops what a client sent.
+- **S3 is opened by the instance's IAM role; no access key is kept on the server.** The SDK reads
+  an empty key as none and asks the instance metadata service. From inside a container that is
+  one hop further, so the instance's metadata hop limit must be 2 (11.2).
+- **Each secret goes, by name, only to the process that uses it,** from `deploy/.env`. The worker
+  gets no JWT secret (§11). A missing secret stops compose before anything starts.
+- **Every long-running service is `unless-stopped`.** Docker starts at boot, so a reboot brings
+  them back unattended.
+- **Each service has a memory cap,** so a runaway process is killed and restarted on its own
+  rather than wherever the kernel chooses. The host adds swap for a peak that meets the rest.
+- **Logs rotate at 3 × 10 MB per service.** Docker keeps every line forever by default, which
+  would fill the disk.
+- **The images are built on the server from its checkout** (`up --build`). No registry, nothing
+  to pay for or to log in to. The build costs a few minutes of CPU credit, beside the running
+  app.
+
+#### Rehearsed — 2026-12-04, on the laptop
+
+`deploy/rehearsal.env` runs the same compose file with `localhost` and placeholder secrets:
+
+- **Startup:** all six services came up healthy and the migrations applied.
+- **HTTPS:** `/health` and `/ready` answered over HTTPS, signed by Caddy's own authority. HTTP
+  answered `308` to HTTPS, and `/metrics` answered `404`.
+- **A job end to end:** register, log in, a `MOCK` job, then `SUCCEEDED`, through Caddy, the API,
+  Redis and the worker.
+- **socket.io through Caddy:** the polling handshake answered `200` and the WebSocket upgrade
+  `101`.
+- **The client's address:**
+  - 11 logins from the laptop, each with a different forged `X-Forwarded-For`: the limit refused
+    the 10th as it would without the header.
+  - Meanwhile a second client's login was answered `401`, within its own limit.
+  - So the API sees each client, and a forged header buys nothing.
+- **Restarts:** the worker's process exited and Docker started it again. `docker kill` is a manual
+  stop and is left stopped, as `unless-stopped` intends.
+- **Memory idle:** API 200 MB, worker 143 MB, Postgres 31 MB, Caddy 19 MB, Redis 11 MB. That is
+  about 400 MB of the 2 GB.
+
+A laptop cannot rehearse a reboot, Let's Encrypt or the IAM role; they are checked on the server.
+
+#### Deployed — 2026-12-04
+
+`https://relay-jobs.duckdns.org`, at `04e8e1c`, on a `t4g.small` with a 14 GB disk.
+
+- **The server:** Ubuntu 24.04 on ARM, with Docker from Docker's own repository, 2 GB of swap,
+  and `ufw` allowing 22, 80 and 443. Only token-based metadata access (IMDSv2) is allowed.
+  - `ufw` does not guard the ports Docker publishes: Docker writes its own firewall rules ahead
+    of `ufw`'s. For those, the security group is the boundary that holds. Only 80 and 443 are
+    published.
+- **The first build and start took 3 min 12 s** on the server.
+- **HTTPS** carries a Let's Encrypt certificate, which Caddy renews; HTTP answers `308`.
+- **The work runs end to end:**
+  - A `MOCK` job finished.
+  - A file was uploaded to `relay-prod-s3-bucket` through a slip signed with the instance role's
+    credentials, and S3 answered `204`.
+  - An `import.csv` read the file back from S3 and finished `SUCCEEDED`, with two products.
+  - So the role reaches the containers, and no key is kept on the server.
+- **A reboot brings it all back.** The boot time changed; SSH answered 9 s after the command and
+  `/ready` 6 s later. Every service was back, none had restarted, and the products were still
+  there. Phase 11's second exit criterion holds.
+- **Memory and disk:** after the reboot, 773 MB of 1.8 GB was in use, the system included. The
+  disk holds 8.9 GB, most of it images and build cache. Each build leaves its cache behind, so the
+  cache is pruned, or the disk grown, before space runs short.
+
+#### Backups — 11.7
+
+D35 made the database's backups ours. The `backup` service in compose is the Postgres image, so
+`pg_dump` matches the server's version, plus the AWS CLI. Its scripts are in `deploy/backup/`.
+
+- **Every night at 03:00 UTC,** `backup.sh` streams `pg_dump --format=custom` to
+  `s3://<bucket>/backups/relay-<UTC time>.dump`.
+  - It uses the same bucket and the same role: the role already writes anywhere in the bucket.
+  - The bucket's lifecycle rule for `backups/` keeps 14 days.
+  - At most a day of writes can be lost. Uploaded files and product images are not in the dump;
+    they live in the bucket itself.
+- **A dump that fails halfway is deleted.** S3 keeps whatever arrived, and a partial dump would
+  fail only at the restore, when it is needed.
+- **A loop, not cron.** Busybox's `crond` starts its jobs without the container's environment,
+  which holds the database's address and password.
+- **One on demand:** `docker compose exec backup backup.sh`, before a release whose migration
+  drops anything.
+- **`restore.sh latest`** (or a key) restores into the database `PG*` names, which must be empty.
+  `--exit-on-error` stops at the first table that already exists rather than mixing two states of
+  the data.
+- **Tested on the laptop first:**
+  - a dump restored into an empty database gave the same 10 tables and 24 migrations;
+  - a restore over existing tables was refused;
+  - an upload with keys that open nothing failed with nothing kept;
+  - the schedule waited exactly until the next 03:00 UTC.
+- **`STOPSIGNAL SIGTERM`.** The Postgres image stops with `SIGINT`, and the image inherits it. The
+  shell catches `SIGINT` and holds it until its `sleep` ends, which can be up to a day away. On
+  the server, every stop of the service waited out Docker's timeout and ended in a kill.
+  `SIGTERM` ends the shell at once, and `init: true` is needed too: without it the shell is
+  PID 1, which ignores `SIGTERM`. Measured: with both, a stop takes under a second; without
+  `init`, it waits for the timeout.
+
+**Restore rehearsed on the server, 2026-12-04.**
+
+- **The data:** one account with 5 `MOCK` jobs and an import of 3 products, all made through the
+  API.
+- **The backup:** `backup.sh` put a dump of 32 499 bytes in the bucket in 2 s.
+- **The restore:** a new Postgres with no tables, beside the live one; `restore.sh latest`
+  filled it in 3 s, end to end.
+- **The comparison:**
+  - Each table was compared by its row count and an MD5 of all its rows in order. All 10 were
+    equal, `_prisma_migrations` included.
+  - Proof the comparison can fail: renaming one product in the copy made `Product` differ, with
+    the same count and a different checksum.
+- **Afterwards:** the account was deleted, and a fresh backup left the newest one free of it.
+
+Phase 11's third exit criterion holds.
+
+#### A18 on the server — 11.10, 2026-12-04
+
+M10's box stood in for this host's cores (D10, §15.3). This is the one run on the host itself, at
+`817f0d3`.
+
+- **How it ran:**
+  - The test ran in the build image, which holds the tests, against its own Postgres and Redis
+    on a network of their own.
+  - It used the prod bucket, through the instance role: `fixtures/a18/` and the test account's
+    images, both deleted after.
+  - Production's API and worker were stopped for the run, so the test's pair stood in for them
+    on the same 2 GB. They were started again after.
+- **Passed: 100 of the heaviest images in 5 batches, at concurrency 5, in 41 s.** No stall and no
+  retry.
+- **Event loop:** at most 168 ms late, p99 25 ms.
+- **Redis round trip:** at most 84 ms, p99 34 ms.
+  - Both are three to five times the box's (48 ms and 18 ms), and still under the 1 s target: about
+    a ninetieth of the 15 s a renewal may be late.
+- **A lookup waiting for a libuv thread: at most 991 ms, p99 844 ms.** On 12 cores it was about
+  130 ms. Two cores fill the 4-thread pool, so every image download's DNS lookup starts up to a
+  second late. A renewal does not wait for the pool (D10), so this is not a stall, and A18 does
+  not assert it.
+- **The host during the run:**
+  - The CPU was 79% busy, with **no steal**: the burstable instance had the credits and was not
+    held back.
+  - Memory reached its lowest at 266 MB available, and swap at most 263 MB in use. The test's own
+    process and its Postgres and Redis came on top of what production holds.
+
+D10's re-measurement on the target host is done: concurrency 5, with renders in-process, holds.
+
 ---
 
 ## 16. Open decisions register
@@ -2721,13 +2910,14 @@ to settle it.
 | D8 | ~~Who emits the WS event; how it crosses the process boundary~~ | — | **DECIDED 2026-10-26** — the worker `PUBLISH`es a domain event to `relay:job-updated`; the API subscribes on a duplicated connection and fans out to `user:<userId>`. §9.3 |
 | D6a | One queue, or one per job type | A real job type measured waiting behind another for longer than its caller accepts | 10 — **decided for `ai.enrich`** (PD): `relay-ai`, forced by the provider's rate limit. The rest **measured and not split** (2026-12-01): `CHARGE` waited p95 92.9 s behind `MOCK`, but those are the test types. §8.1 |
 | D3b | Add an explicit `RETRYING` state? | The status stream proves unreadable without distinguishing "never run" from "waiting after failure #2" | 7 |
-| D10 | ~~Worker concurrency tuning; sandboxed processors~~ | Measured event-loop blocking in the worker | **DECIDED 2026-11-09** — concurrency 5, renders in-process; image work leaves the event loop alone, measured below. **Re-measured 2026-12-01** on the box's two cores: holds, the loop at most 48 ms late |
+| D10 | ~~Worker concurrency tuning; sandboxed processors~~ | Measured event-loop blocking in the worker | **DECIDED 2026-11-09** — concurrency 5, renders in-process; image work leaves the event loop alone, measured below. **Re-measured 2026-12-01** on the box's two cores: holds, the loop at most 48 ms late. **On the server 2026-12-04** (`t4g.small`): holds, loop at most 168 ms, Redis 84 ms, no stall. §15.4 |
 | D11 | ~~A dead-letter re-drive API beyond `POST /jobs/:id/retry`~~ | The first real dead letter that needs bulk handling | **DECIDED** — filtered, bounded per call, published through the outbox. Inspection **built 2026-11-18**: `GET /jobs/dead-letters` |
 | D12 | Status cache in Redis | A **measured** slow `GET /jobs/:id`. Never before | — |
 | D13 | socket.io Redis adapter + sticky sessions | A second API instance | 11 |
 | D14 | ~~Cursor pagination~~ | A list endpoint where offset pagination measurably hurts | **DECIDED 2026-11-09** — keyset cursors on `/jobs` and `/products`, measured below; `/jobs/dead-letters` since 2026-11-18 |
 | D15 | ~~Job types beyond `MOCK` / `CHARGE`~~ | A real use case | **DECIDED 2026-10-26** — the real-job proposal is that use case: `import.csv`, `image.process`, then PD–PE (below) |
 | D16 | ~~Do replays bypass the rate limiter?~~ | A client retrying with the same key gets `429` for a job already accepted | **DECIDED 2026-11-13** — no: a replay counts like any request, and its retry after `Retry-After` is answered with the accepted job. Below |
+| D35 | ~~Managed Postgres, or on the server~~ | Phase 11 buys the host | **DECIDED 2026-12-04** — on the server, beside the API. Neon's free hours run out by day 17 because the outbox relay reads the database every second; the other managed options are paid or keep no backup we can restore. Backups and the restore become ours (11.7). §15.4 |
 | D34 | Refuse new work while the backlog is deep? | A backlog that could approach what Redis holds — about 1 KB a waiting job, so a few hundred thousand in 512 MB — or callers for whom a long wait is worse than a refusal | **DEFERRED 2026-12-01** — measured in 10.5b: past the ceiling the excess waits in the queue or slows the submit; nothing is lost and no submit fails. §15.3 |
 | D33 | ~~A real language model, and what limits its spend~~ | The demo (PH) would show the fake | **DECIDED 2026-11-26** — Claude, opt-in, built before M10 (PJ). What a public deployment may spend is decided in M11. Below |
 | D32 | ~~Limits on the work an account can put on S3~~ | Registration is public and `POST /uploads` signs without limit | **DECIDED 2026-11-11** — planned now, built in phase 8 (M8.3). **Built 2026-11-16** (§15.2). Below |
@@ -3125,6 +3315,10 @@ A spec line that survives contact with code should be **edited, not defended**.
 | 2026-10-28 | §9.2 — `job.updated` carries `progress`, and progress emits are throttled to one per job per 500 ms with the last one always sent. The window governs the database write too: one clock, one staleness window, and it also bounds the write amplification a client could ask for with `steps: 100`. A12b registered for both halves. |
 | 2026-10-28 | §5, §6.2, §9.2, D22 — `CANCELLED` and `cancelRequested` added, with `POST /jobs/:id/cancel`. The API may finish only a `QUEUED` job; a `RUNNING` one is finished by the worker when its handler stops at a boundary. The worker checks the flag before claiming, so a cancel never strands a job and a retry never re-runs a cancelled handler. A cancel of a job that already succeeded or was dead-lettered is `409 JOB_ALREADY_FINISHED`; only an already-cancelled job answers `202`. §4.3's `progress` row corrected to `<=`. |
 | 2026-10-28 | §6.2, §14, D11 — **decided**: `POST /jobs/retry` re-drives dead letters by type, error code and dead-letter window, one bounded batch per call, writing outbox rows in the same transaction so the relay publishes them. A5c registered. The dead-letter error codes are one list the worker's writes are checked against at compile time. |
+| 2026-12-04 | §15.4, §16 — 11.10: A18 on the server, at `817f0d3`. It passed: 100 of the heaviest images in 41 s, with no stall and no retry. The event loop was at most 168 ms late and Redis took at most 84 ms, three to five times the box's but well under 1 s. A DNS lookup waited up to 991 ms for a libuv thread, since two cores fill the pool; that does not delay a renewal and is not asserted. The CPU was 79% busy with no steal. D10 holds on the target host. |
+| 2026-12-04 | §15.4 — 11.7: a backup restored. The server's dump of 32 499 bytes, holding an account, 6 jobs and 3 products, went into a new, empty Postgres in 3 s, and all 10 tables matched the live database by row count and checksum. The comparison was shown to catch one renamed product. The backup image stops with `SIGTERM`: it inherited the Postgres image's `SIGINT`, which the shell held until its sleep ended, so every stop ended in a kill after the timeout. |
+| 2026-12-04 | §15.4 — deployed at `https://relay-jobs.duckdns.org`, at `04e8e1c`. HTTPS carries a Let's Encrypt certificate. A job, an upload to the prod bucket through the instance role, and an import that read it back all finished. A reboot brought every service back with none restarted: SSH answered 9 s after the command, `/ready` 6 s later, and the data was still there. `ufw` does not guard Docker's published ports, so the security group is their boundary. |
+| 2026-12-04 | §15, §15.4, §16 — phase 11's detail, written as it starts. The host is an AWS `t4g.small` in Frankfurt: free until the end of 2026, then about $20 a month, and in the bucket's region. **D35 decided:** Postgres runs on the server, not managed. Neon's free hours run out by day 17 under the outbox relay's once-a-second read, so backups and the restore are ours. `deploy/compose.yml` runs Caddy, the API, a worker, Redis and Postgres, with only Caddy published, the API trusting Caddy's private address, and S3 opened by the instance's role. It was rehearsed on the laptop: HTTPS, a job end to end, WebSockets through Caddy, a forged `X-Forwarded-For` ignored, a worker restarted after it exited, and 400 MB used idle. |
 | 2026-12-01 | §8.1, §15.1, §15.3, §16 — 10.6: D6a measured and **not split** — `CHARGE` waited p95 92.9 s behind `MOCK`, but those are the test types, and the API does not change in phase 10; reopened when a real type is measured waiting behind another. D10 re-measured with the worker on the box's two cores: three A18 runs, no stall or retry, the event loop at most 48 ms late, so concurrency 5 holds. `RELAY_WORKER_CPUSET` runs an assertion's worker in the box's image on pinned cores. 10.7 (outbox pruning) deferred. |
 | 2026-12-01 | §15.3, §16 — the ceiling, 10.5b, at `a619145`: 100 a second as built, the workers' 10 slots the limit; 300 with 20 slots a worker, where the API's one process is, its p99 past 250 ms at 350 even with pools of 20 — the pool fills when the API stalls, it does not cause it. Past the ceiling the excess waits in the queue or slows the submit; 270 006 jobs, none lost, repeated or refused. `sustained.js` readies a virtual user per submit a second, after k6 itself dropped 3 at 200. D34 (refuse work on a deep backlog) deferred with its trigger. |
 | 2026-12-01 | §11, §12.3, §14, §15.3 — the ceiling's method and tooling, 10.5a, written before its runs: the highest rate at which every sustained target holds for two minutes, in two sweeps (the box as built, then 20 slots a worker), with what happens past it kept as the backpressure record. Each process reports its database pool (`relay_db_pool_connections{state}`, `relay_db_pool_waiting`), sized by `DATABASE_POOL_MAX` (default 10, pg's own), and A27 checks both processes do. `load/ceiling.sh` steps the rate; `load/run.sh` seeds two accounts per submit a second and records each run's settings. |
