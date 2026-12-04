@@ -2802,6 +2802,32 @@ A laptop cannot rehearse a reboot, Let's Encrypt or the IAM role; they are check
   disk holds 8.9 GB, most of it images and build cache. Each build leaves its cache behind, so the
   cache is pruned, or the disk grown, before space runs short.
 
+#### Backups — 11.7
+
+D35 made the database's backups ours. The `backup` service in compose is the Postgres image, so
+`pg_dump` matches the server's version, plus the AWS CLI. Its scripts are in `deploy/backup/`.
+
+- **Every night at 03:00 UTC,** `backup.sh` streams `pg_dump --format=custom` to
+  `s3://<bucket>/backups/relay-<UTC time>.dump`.
+  - It uses the same bucket and the same role: the role already writes anywhere in the bucket.
+  - The bucket's lifecycle rule for `backups/` keeps 14 days.
+  - At most a day of writes can be lost. Uploaded files and product images are not in the dump;
+    they live in the bucket itself.
+- **A dump that fails halfway is deleted.** S3 keeps whatever arrived, and a partial dump would
+  fail only at the restore, when it is needed.
+- **A loop, not cron.** Busybox's `crond` starts its jobs without the container's environment,
+  which holds the database's address and password.
+- **One on demand:** `docker compose exec backup backup.sh`, before a release whose migration
+  drops anything.
+- **`restore.sh latest`** (or a key) restores into the database `PG*` names, which must be empty.
+  `--exit-on-error` stops at the first table that already exists rather than mixing two states of
+  the data.
+- **Tested on the laptop first:**
+  - a dump restored into an empty database gave the same 10 tables and 24 migrations;
+  - a restore over existing tables was refused;
+  - an upload with keys that open nothing failed with nothing kept;
+  - the schedule waited exactly until the next 03:00 UTC.
+
 ---
 
 ## 16. Open decisions register

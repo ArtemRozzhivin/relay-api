@@ -190,7 +190,11 @@ a `.env` made from [`deploy/.env.example`](deploy/.env.example):
 
 ```bash
 docker compose up -d --build --wait   # build, migrate, start; again after a pull to release
+docker compose exec backup backup.sh  # a backup now; one runs every night at 03:00 UTC anyway
 ```
+
+Backups go to the bucket under `backups/`, and `restore.sh latest` reads the newest back into an
+empty database ([`deploy/backup/`](deploy/backup)).
 
 To try the same file on a laptop first, with `localhost` and placeholder secrets:
 

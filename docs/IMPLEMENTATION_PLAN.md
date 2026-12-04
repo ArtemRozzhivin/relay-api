@@ -618,7 +618,9 @@ Each step is motivated by the failure of the one before it.
   _socket.io needs the Redis adapter **plus** websocket-only transport or sticky routing._
   ```
 - [ ] **11.7 · Backup and a rehearsed restore.** Ours since D35: a nightly `pg_dump` to S3, and a
-  restore into an empty database, timed.
+  restore into an empty database, timed. `backup` in `deploy/compose.yml` and its scripts in
+  `deploy/backup/`, built and tested on the laptop 2026-12-04 (§15.4); the rehearsal on the server
+  follows.
   ```
   _An unrehearsed backup is a hypothesis._
   ```

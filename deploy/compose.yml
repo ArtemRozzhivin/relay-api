@@ -1,6 +1,7 @@
 # Relay in production (TECH_SPEC §15.4): one server runs all of it. Caddy
-# terminates HTTPS in front of the API; a worker, Redis and Postgres sit
-# beside them on the project's own network, where only Caddy is published.
+# terminates HTTPS in front of the API; a worker, Redis, Postgres and its
+# nightly backup sit beside them on the project's own network, where only
+# Caddy is published.
 # Run from this folder on the server, with its .env beside it (.env.example):
 #
 #   docker compose up -d --build --wait
@@ -147,6 +148,31 @@ services:
     mem_limit: 1g
     environment:
       <<: *app-env
+
+  # A dump of the database to the bucket every night, and the restore that
+  # reads one back (11.7, deploy/backup/). The bucket's lifecycle rule for
+  # backups/ decides how long they are kept.
+  backup:
+    image: relay-backup
+    build: ./backup
+    restart: unless-stopped
+    # sh as PID 1 ignores SIGTERM, and a stop would wait out Docker's 10 s.
+    init: true
+    logging: *logging
+    mem_limit: 256m
+    environment:
+      PGHOST: postgres
+      PGUSER: relay
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set in .env}
+      PGDATABASE: relay
+      AWS_REGION: ${AWS_REGION:?set in .env}
+      S3_BUCKET: ${S3_BUCKET:?set in .env}
+      AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+      AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+      BACKUP_HOUR_UTC: ${BACKUP_HOUR_UTC:-3}
+    depends_on:
+      postgres:
+        condition: service_healthy
 
 volumes:
   pgdata:
