@@ -2,12 +2,13 @@
 # terminates HTTPS in front of the API; a worker, Redis, Postgres and its
 # nightly backup sit beside them on the project's own network, where only
 # Caddy is published.
-# Run from this folder on the server, with its .env beside it (.env.example):
-#
-#   docker compose up -d --build --wait
+# The images come from GHCR, built by CI from a commit of main and tagged
+# with it; RELAY_TAG in the server's .env names the one running. A merge to
+# main releases itself (.github/workflows/deploy.yml, release.sh).
 #
 # Every long-running service restarts itself, and Docker starts them again at
-# boot, so a reboot needs no one. rehearsal.env runs the same file on a laptop.
+# boot, so a reboot needs no one. On a laptop, compose.build.yml builds the
+# images instead, and rehearsal.env stands in for the secrets.
 name: relay
 
 # Docker keeps every line a container prints, forever, by default; on a
@@ -19,10 +20,7 @@ x-logging: &logging
     max-file: '3'
 
 x-app: &app
-  image: relay-api:runtime
-  build:
-    context: ..
-    target: runtime
+  image: ghcr.io/artemrozzhivin/relay-api:${RELAY_TAG:-main}
   restart: unless-stopped
   logging: *logging
   depends_on:
@@ -105,10 +103,7 @@ services:
   # The release step: the schema is brought up to date before either process
   # starts, and a failed migration stops the release there (§15, phase 11).
   migrate:
-    image: relay-api:migrate
-    build:
-      context: ..
-      target: migrate
+    image: ghcr.io/artemrozzhivin/relay-api-migrate:${RELAY_TAG:-main}
     restart: 'no'
     logging: *logging
     environment:
@@ -153,8 +148,7 @@ services:
   # reads one back (11.7, deploy/backup/). The bucket's lifecycle rule for
   # backups/ decides how long they are kept.
   backup:
-    image: relay-backup
-    build: ./backup
+    image: ghcr.io/artemrozzhivin/relay-backup:${RELAY_TAG:-main}
     restart: unless-stopped
     # sh as PID 1 ignores SIGTERM, and a stop would wait out Docker's 10 s.
     init: true

@@ -1,0 +1,21 @@
+# Builds the images from this checkout instead of pulling them from the
+# registry: a rehearsal on a laptop, or a release by hand when CI cannot make
+# one.
+#
+#   docker compose -f deploy/compose.yml -f deploy/compose.build.yml \
+#     --env-file deploy/rehearsal.env up -d --build --wait
+services:
+  api:
+    build:
+      context: ..
+      target: runtime
+  worker:
+    build:
+      context: ..
+      target: runtime
+  migrate:
+    build:
+      context: ..
+      target: migrate
+  backup:
+    build: ./backup
