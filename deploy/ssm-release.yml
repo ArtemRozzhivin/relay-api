@@ -1,0 +1,28 @@
+# The one thing the deploy workflow may do on the server: release a commit of
+# main. Created once in Systems Manager as the command document
+# "relay-release" (TECH_SPEC §15.4). The workflow's AWS role may send this
+# document and no other, so it cannot run anything else there. The pattern
+# admits only a full commit hash, so nothing can be written into the shell
+# lines through it.
+schemaVersion: '2.2'
+description: Release one commit of Relay's main branch on this server.
+parameters:
+  sha:
+    type: String
+    description: The commit CI built the images from.
+    allowedPattern: '^[0-9a-f]{40}$'
+mainSteps:
+  - action: aws:runShellScript
+    name: release
+    inputs:
+      timeoutSeconds: '900'
+      # The lines run as one script, as root. Each command runs as ubuntu,
+      # who owns the checkout and may use Docker; git refuses a checkout
+      # another user owns. The checkout moves to the commit first, so
+      # release.sh, compose.yml and the Caddyfile are that commit's.
+      runCommand:
+        - set -e
+        - cd /home/ubuntu/relay-api
+        - sudo -H -u ubuntu git fetch -q origin main
+        - sudo -H -u ubuntu git merge -q --ff-only '{{ sha }}'
+        - sudo -H -u ubuntu deploy/release.sh '{{ sha }}'

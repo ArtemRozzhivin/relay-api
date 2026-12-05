@@ -647,6 +647,14 @@ Each step is motivated by the failure of the one before it.
   _Two pinned cores in a laptop's VM are a model of a 2-vCPU server, not one._
   ```
 
+- [ ] **11.11 · Releases deploy themselves.** A merge to `main` that passes CI builds the ARM
+  images on GitHub, pushes them to GHCR, and releases them on the server through AWS Systems
+  Manager. GitHub has no SSH and holds no AWS key; its role may send only `relay-release`, which
+  takes a commit hash (§15.4). Added 2026-12-04, after the first releases were run by hand.
+  ```
+  _A release someone has to remember is one that waits, or gets done differently each time._
+  ```
+
 ### Done when
 
 - [x] The API answers over HTTPS on a real domain — `relay-jobs.duckdns.org`, 2026-12-04

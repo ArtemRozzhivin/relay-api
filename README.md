@@ -185,21 +185,29 @@ is served at `/docs`.
 
 One server runs everything from [`deploy/compose.yml`](deploy/compose.yml): Caddy for HTTPS, the
 API, a worker, Redis and Postgres. Only Caddy is reachable from outside
-([§15.4](docs/TECH_SPEC.md#154-phase-11--written-2026-12-04)). On the server, from `deploy/`, with
-a `.env` made from [`deploy/.env.example`](deploy/.env.example):
+([§15.4](docs/TECH_SPEC.md#154-phase-11--written-2026-12-04)).
+
+**A merge to `main` releases itself.** Once CI passes,
+[`deploy.yml`](.github/workflows/deploy.yml) builds the images on an ARM runner, pushes them to
+GHCR tagged with the commit, and has the server pull them through AWS Systems Manager. No SSH from
+GitHub, and no AWS key stored in it. Actions → Deploy → _Run workflow_ releases `main` again.
+
+On the server, from `deploy/`, with a `.env` made from [`deploy/.env.example`](deploy/.env.example):
 
 ```bash
-docker compose up -d --build --wait   # build, migrate, start; again after a pull to release
+./release.sh <commit>                 # what the workflow runs: that commit's images, migrate, start
 docker compose exec backup backup.sh  # a backup now; one runs every night at 03:00 UTC anyway
 ```
 
 Backups go to the bucket under `backups/`, and `restore.sh latest` reads the newest back into an
 empty database ([`deploy/backup/`](deploy/backup)).
 
-To try the same file on a laptop first, with `localhost` and placeholder secrets:
+To try the same setup on a laptop first, with images built here, `localhost` and placeholder
+secrets:
 
 ```bash
-docker compose -f deploy/compose.yml --env-file deploy/rehearsal.env up -d --build --wait
+docker compose -f deploy/compose.yml -f deploy/compose.build.yml \
+  --env-file deploy/rehearsal.env up -d --build --wait
 curl -k https://localhost:8443/health
 docker compose -f deploy/compose.yml --env-file deploy/rehearsal.env down -v
 ```
