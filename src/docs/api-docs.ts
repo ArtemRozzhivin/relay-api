@@ -18,14 +18,16 @@ runs after it — poll \`GET /jobs/{id}\` or \`GET /pipelines/{id}\` for how it 
 
 ## Signing in
 
-Every route but registration and login takes \`Authorization: Bearer <token>\`, with one of:
+Every route but registering, logging in and refreshing a session takes
+\`Authorization: Bearer <token>\`, with one of:
 
 - **A session**: the \`accessToken\` \`POST /auth/login\` returns. It lasts 15 minutes; renew it with
   \`POST /auth/refresh\`. For a person.
 - **An API key**: \`relay_…\`, made with \`POST /api-keys\` while signed in. It lasts until revoked,
   and its secret is shown once, when it is made. For a seller's own system. An account holds
-  one key at a time. A \`read\` key makes the \`GET\` requests of jobs, pipelines, uploads and
-  products; a \`write\` key their \`POST\`s. A key is never accepted by \`/auth\` or \`/api-keys\`.
+  one key at a time. A \`read\` key makes the \`GET\` requests of jobs, pipelines and products; a
+  \`write\` key the \`POST\`s of jobs, pipelines and uploads. A key is never accepted by \`/auth\`
+  or \`/api-keys\`.
 
 ## Every request that starts work takes an \`Idempotency-Key\`
 
@@ -37,7 +39,8 @@ same key with a different body is \`422 IDEMPOTENCY_KEY_REUSED\`. A key may not 
 ## Answers
 
 A success is \`{ success: true, data, requestId }\`; a failure is
-\`{ success: false, error: { code, message }, requestId }\`, \`error.code\` saying which. Quote the
+\`{ success: false, error: { code, message, details? }, requestId }\`, \`error.code\` saying which.
+\`details\` comes with \`400 VALIDATION_FAILED\`, one message for each thing wrong. Quote the
 \`requestId\` — also in the \`X-Request-Id\` header — when asking about a request. Send an
 \`X-Request-Id\` of your own, up to 128 letters, digits and \`_.:-\`, and it is used instead.
 
@@ -47,8 +50,9 @@ or running, and runs one pipeline at a time. A place frees when one of them fini
 pipeline's own batches take none. A store holds at most 5 000 products: an import reports a row
 for a new one past that as invalid, with why, and imports the rest.
 
-Lists are newest first and paged by cursor: pass the \`nextCursor\` a page returns as
-\`?cursor=\`, until it is \`null\`.
+Lists are paged by cursor: pass the \`nextCursor\` a page returns as \`?cursor=\`, until it is
+\`null\`. Jobs come newest first, products by \`sku\`, and dead letters in the order they died,
+oldest first.
 `.trim();
 
 /**

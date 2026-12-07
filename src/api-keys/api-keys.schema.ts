@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ApiKeyScope } from '../generated/prisma/enums.js';
 import { storableText } from '../common/validation/storable-text.js';
+import { accountEmail } from '../common/validation/email.js';
 import { cursorParam, limitParam } from '../common/pagination/cursor.js';
 
 export const createApiKeySchema = z
@@ -22,7 +23,7 @@ export const apiKeyIdSchema = z.uuid();
 // to narrow, and a revoke of everything is what a leak of the table needs.
 export const revokeMatchingSchema = z
   .object({
-    email: z.email().optional(),
+    email: accountEmail().optional(),
     dryRun: z.boolean().default(false),
   })
   .strict();
@@ -33,7 +34,7 @@ export type RevokeMatchingInput = z.infer<typeof revokeMatchingSchema>;
 // first, by `(createdAt, id)`.
 export const listAllApiKeysSchema = z
   .object({
-    email: z.email().optional(),
+    email: accountEmail().optional(),
     status: z.enum(['active', 'revoked']).optional(),
     limit: limitParam,
     cursor: cursorParam(

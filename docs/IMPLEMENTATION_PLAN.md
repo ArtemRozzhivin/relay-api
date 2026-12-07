@@ -666,7 +666,8 @@ Each step is motivated by the failure of the one before it.
 Found while rehearsing the deploy and refreshing the dashboard's guide (`relay-front/docs/relay/`).
 None blocks the deploy. Each one that changes the contract is mirrored in that guide.
 
-- [ ] **Small fixes**
+- [x] **Small fixes** — done 2026-12-05. `JOB_MAX_ATTEMPTS` removed rather than wired: the submit's
+  default of 5 is the schema's, and no deployment set it.
   - `TRUST_PROXY=false` or blank stops the API at boot. The schema reads both as unset, but
     `ConfigService` then falls back to the raw string, which Express refuses
     (`src/config/env.schema.ts:41`, `src/configure-app.ts:36`).
@@ -677,7 +678,7 @@ None blocks the deploy. Each one that changes the contract is mirrored in that g
   - `TooManyApiKeysError` says "At most 1 API keys".
   - `GET /` still answers "Hello World".
   - `.env.example` names `CORS_ORIGINS=http://localhost:3000`; the dashboard runs on 3001.
-- [ ] **The written contract**
+- [x] **The written contract** — done 2026-12-05.
   - The OpenAPI introduction (`src/docs/api-docs.ts`) says refresh needs a token, offers a `GET`
     on uploads, leaves `details` out of the error shape, and calls every list newest first.
   - TECH_SPEC disagrees with the code on:

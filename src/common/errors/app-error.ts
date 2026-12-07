@@ -247,7 +247,9 @@ export class TooManyApiKeysError extends AppError {
 
   constructor(max: number) {
     super(
-      `At most ${max} API keys can be unrevoked at once; revoke one to make another`,
+      max === 1
+        ? 'An account can have one unrevoked API key; revoke it to make another'
+        : `An account can have ${max} unrevoked API keys; revoke one to make another`,
     );
   }
 }

@@ -1,8 +1,6 @@
 import { Module, StandardSchemaValidationPipe } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR, APP_PIPE } from '@nestjs/core';
-import { AppController } from './app.controller.js';
-import { AppService } from './app.service.js';
 import { apiEnvSchema, type ApiEnv } from './config/env.schema.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { RedisModule } from './redis/redis.module.js';
@@ -63,9 +61,7 @@ import { ApiKeyGuard } from './api-keys/api-key.guard.js';
     ProductsModule,
     ApiKeysModule,
   ],
-  controllers: [AppController],
   providers: [
-    AppService,
     HttpMetrics,
     DatabasePoolMetrics,
     {

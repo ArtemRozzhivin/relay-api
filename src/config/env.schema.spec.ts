@@ -1,6 +1,8 @@
+import { ConfigModule, ConfigService } from '@nestjs/config';
+import { Test } from '@nestjs/testing';
 import express from 'express';
-import { describe, expect, it } from 'vitest';
-import { apiEnvSchema, workerEnvSchema } from './env.schema.js';
+import { describe, expect, it, vi } from 'vitest';
+import { apiEnvSchema, type ApiEnv, workerEnvSchema } from './env.schema.js';
 
 const valid = {
   DATABASE_URL: 'postgresql://relay:relay@localhost:5432/relay?schema=public',
@@ -16,7 +18,6 @@ describe('apiEnvSchema', () => {
     const env = apiEnvSchema.parse(valid);
     expect(env.PORT).toBe(3000);
     expect(env.NODE_ENV).toBe('development');
-    expect(env.JOB_MAX_ATTEMPTS).toBe(5);
     expect(env.ACCESS_TOKEN_TTL).toBe('15m');
   });
 
@@ -70,15 +71,6 @@ describe('apiEnvSchema', () => {
     );
   });
 
-  it('rejects an out-of-range JOB_MAX_ATTEMPTS', () => {
-    expect(
-      apiEnvSchema.safeParse({ ...valid, JOB_MAX_ATTEMPTS: '0' }).success,
-    ).toBe(false);
-    expect(
-      apiEnvSchema.safeParse({ ...valid, JOB_MAX_ATTEMPTS: '21' }).success,
-    ).toBe(false);
-  });
-
   it('limits requests unless told not to', () => {
     expect(apiEnvSchema.parse(valid).RATE_LIMITS).toBe(true);
     expect(
@@ -104,25 +96,48 @@ describe('apiEnvSchema', () => {
     expect(result.error?.issues[0]?.message).toContain('not true');
   });
 
-  // What configure-app hands Express: it throws on an entry it cannot read.
-  const trusted = (raw: string) => {
-    const value = apiEnvSchema.parse({
+  // What configure-app hands Express, read as it reads it: through
+  // ConfigService, which answers a value the schema leaves unset from
+  // process.env. Express throws on an entry it cannot read.
+  const trusted = async (raw: string) => {
+    for (const [name, value] of Object.entries({
       ...valid,
       TRUST_PROXY: raw,
-    }).TRUST_PROXY;
+    })) {
+      vi.stubEnv(name, value);
+    }
 
-    express().set('trust proxy', value ?? false);
+    try {
+      const module = await Test.createTestingModule({
+        imports: [
+          ConfigModule.forRoot({
+            ignoreEnvFile: true,
+            cache: true,
+            validationSchema: apiEnvSchema,
+          }),
+        ],
+      }).compile();
+      const config: ConfigService<ApiEnv, true> = module.get(ConfigService);
+      const value = config.get('TRUST_PROXY', { infer: true });
 
-    return value;
+      express().set('trust proxy', value ?? false);
+
+      return value;
+    } finally {
+      vi.unstubAllEnvs();
+    }
   };
 
-  it.each(['false', 'False', ''])('reads TRUST_PROXY=%j as none', (raw) => {
-    expect(trusted(raw)).toBeUndefined();
-  });
+  it.each(['false', 'False', ''])(
+    'reads TRUST_PROXY=%j as none',
+    async (raw) => {
+      expect(await trusted(raw)).toBe(false);
+    },
+  );
 
-  it('accepts every form Express reads', () => {
+  it('accepts every form Express reads', async () => {
     expect(
-      trusted(
+      await trusted(
         'loopback,linklocal,uniquelocal,10.0.0.1,172.16.0.0/12,::1,fd00::/8',
       ),
     ).toEqual([

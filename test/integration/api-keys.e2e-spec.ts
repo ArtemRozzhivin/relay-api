@@ -151,6 +151,9 @@ describe('API keys over HTTP', () => {
     const { body } = await make(token).expect(429);
 
     expect(body.error.code).toBe('TOO_MANY_API_KEYS');
+    expect(body.error.message).toBe(
+      'An account can have one unrevoked API key; revoke it to make another',
+    );
     expect(await prisma.apiKey.count({ where: { userId } })).toBe(1);
 
     await revoke(token, made.data.id).expect(200);

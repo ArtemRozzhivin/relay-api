@@ -29,8 +29,10 @@ const isProxy = (entry: string) => {
 
 // Express's own forms: a hop count, or the proxies' addresses and subnets.
 // `true` is refused: it trusts every hop, so a client that writes its own
-// X-Forwarded-For chooses the address it is limited by. `false` is what an
-// operator writes to mean none, so it reads as unset.
+// X-Forwarded-For chooses the address it is limited by. `false` and blank are
+// what an operator writes to mean none. They read as `false`, not as unset:
+// ConfigService answers an unset value from process.env, whose raw "false"
+// Express would take for a proxy's address and refuse.
 const trustProxy = z
   .string()
   .trim()
@@ -39,7 +41,7 @@ const trustProxy = z
   })
   .transform((raw, context) => {
     if (raw === '' || raw.toLowerCase() === 'false') {
-      return undefined;
+      return false as const;
     }
 
     if (/^\d+$/.test(raw)) {
@@ -77,7 +79,6 @@ export const sharedEnvSchema = z.object({
   // max_connections (100 by default). 10 is pg's own default.
   DATABASE_POOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
   REDIS_URL: z.url({ protocol: /^rediss?$/ }),
-  JOB_MAX_ATTEMPTS: z.coerce.number().int().min(1).max(20).default(5),
   AWS_REGION: z.string().min(1),
   S3_BUCKET: z.string().min(1),
   S3_ENDPOINT: z.url().optional(),

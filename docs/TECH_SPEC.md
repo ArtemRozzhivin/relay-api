@@ -148,7 +148,7 @@ every line of application code is wrong; constraints listed as **APP** are polic
 | Column | Type | Constraints |
 |---|---|---|
 | `id` | `uuid` | PK |
-| `email` | `text` | **DB** unique, stored lower-cased |
+| `email` | `text` | **DB** unique. Lower-cased on the way in, so one address is one account in any case; **DB** `CHECK (email = lower(email))` |
 | `passwordHash` | `text` | argon2id |
 | `role` | `Role` enum | `USER` \| `ADMIN`, default `USER` |
 | `createdAt` / `updatedAt` | `timestamptz(6)` | |
@@ -484,10 +484,10 @@ is echoed in the `X-Request-Id` response header and is the same value stored on
 
 | Method | Path | Auth | Success | Notes |
 |---|---|---|---|---|
-| `POST` | `/auth/register` | — | `201` | argon2id hash |
+| `POST` | `/auth/register` | — | `201` / `409` | argon2id hash. The email is lower-cased, so `409 EMAIL_ALREADY_REGISTERED` for an address taken in any case |
 | `POST` | `/auth/login` | — | `200` | Access + refresh pair |
 | `POST` | `/auth/refresh` | refresh token | `200` | Rotation: presented token revoked, new pair issued |
-| `POST` | `/auth/logout` | refresh token | `204` | Idempotent — revoking an already-revoked token is a no-op |
+| `POST` | `/auth/logout` | access | `204` | Revokes every refresh token of the account the access token names: every session, on every device. An access token already issued works until it expires (15 min). Idempotent — with nothing left to revoke, nothing changes |
 | `POST` | `/jobs` | access | **`202`** / `400` / `422` / `429` | Persist + enqueue. `400 IDEMPOTENCY_KEY_RESERVED` for a key beginning `pipeline:`, which the server keeps for a pipeline's own jobs (§7.2). `422 IDEMPOTENCY_KEY_REUSED` when the key was first used with a different body; `422 UPLOAD_NOT_FOUND` when an `import.csv` names a key that is not the caller's or was never uploaded; `429 TOO_MANY_UNFINISHED_JOBS` when the caller already has 3 `import.csv`, 50 `image.process` or 10 `ai.enrich` jobs queued or running, a pipeline's batches still holding their place not counted — a replay is answered as one all the same (D32). See §6.3 |
 | `GET` | `/jobs/:id` | access | `200` | 404 for a job you don't own — never 403 |
 | `GET` | `/jobs/:id/error-report` | access | `200` / `404` | `{ url, expiresAt }`: a link, signed on each call and valid for 5 minutes, that downloads a succeeded import's error report. `404 JOB_NOT_FOUND` for a job you don't own; `404 ERROR_REPORT_NOT_FOUND` when it has not succeeded, every row was valid, or the report has expired. See §6.3b |
@@ -495,7 +495,7 @@ is echoed in the `X-Request-Id` response header and is the same value stored on
 | `GET` | `/jobs/dead-letters` | access | `200` | The caller's dead letters, oldest-dead first, matching `POST /jobs/retry`'s filter — `?type=`, `?errorCode=`, `?deadLetteredFrom=`, `?deadLetteredTo=`, none required — in the order a re-drive with the same filter takes them. The re-drive skips a type at its cap, and later dead letters take its places (D32). Paged like `/jobs`: `?limit=` (1–100), `?cursor=` → `{ items, nextCursor }`. Send an offset's `+` as `%2B`: a query string reads `+` as a space, and the instant is refused. A scroll is not a snapshot; to page through a fixed set, set `deadLetteredTo` a few seconds in the past. See D11 |
 | `GET` | `/products` | access | `200` | The caller's catalog in `sku` order, paged like `/jobs`: `?limit=`, `?cursor=` → `{ items, nextCursor }` (D14). Each product carries `image` (§6.3c) and `enrichment` (§6.3d) |
 | `POST` | `/jobs/:id/retry` | access | `202` / `409` / `429` | Re-drive a `DEAD_LETTERED` job. It resumes from its checkpoint; `?from=start` discards it and does the work again from the beginning. `409 JOB_NOT_DEAD_LETTERED` for any other; `429 TOO_MANY_UNFINISHED_JOBS` past the same caps as a submit (D32). Phase 6. See D6b, D26 |
-| `POST` | `/jobs/retry` | access | `202` | Re-drive the caller's dead letters matching `{ type?, errorCode?, deadLetteredFrom?, deadLetteredTo? }` — at least one required — a bounded batch (`limit`, default 500, max 1000) per call. Returns `{ redriven, remaining }`; call again until `remaining` is 0, with `deadLetteredTo` set so jobs that die again meanwhile are not picked up again. `dryRun: true` counts and changes nothing. Every job resumes from its checkpoint — there is no bulk `from=start`; restart one with `POST /jobs/:id/retry?from=start`. An `import.csv` whose upload has expired (7 days, §13.4) dead-letters again at once, `TERMINAL_FAILURE`. `import.csv` and `image.process` come back only as far as the caller's caps have room (D32); the rest stay in `remaining`. Read a batch before sending it with `GET /jobs/dead-letters`. See D11 |
+| `POST` | `/jobs/retry` | access | `202` | Re-drive the caller's dead letters matching `{ type?, errorCode?, deadLetteredFrom?, deadLetteredTo? }` — at least one required — a bounded batch (`limit`, default 500, max 1000) per call. Returns `{ redriven, remaining }`; call again until `remaining` is 0, with `deadLetteredTo` set so jobs that die again meanwhile are not picked up again. `dryRun: true` counts and changes nothing. Every job resumes from its checkpoint — there is no bulk `from=start`; restart one with `POST /jobs/:id/retry?from=start`. An `import.csv` whose upload has expired (7 days, §13.4) dead-letters again at once, `TERMINAL_FAILURE`. `import.csv`, `image.process` and `ai.enrich` come back only as far as the caller's caps have room (D32); the rest stay in `remaining`. Read a batch before sending it with `GET /jobs/dead-letters`. See D11 |
 | `POST` | `/jobs/:id/cancel` | access | `202` / `409` | `202`: `CANCELLED` if it had not started; still `RUNNING` with `cancelRequested` if a handler has it; still `QUEUED` with `cancelRequested` if its effect has already committed — it will end `SUCCEEDED`, since a charge that went through cannot be undone by saying so (§5.2); or **already** `CANCELLED`, so a retried cancel gets the first answer again. `409 JOB_ALREADY_FINISHED` if it had succeeded or been dead-lettered — the cancel changed nothing, the same way a re-drive of a job that is not dead-lettered is a `409`. `409 JOB_NOT_CANCELLABLE` for a pipeline's `pipeline.finalize`, which is what finishes the pipeline (§6.3e) |
 | `POST` | `/pipelines` | access | **`202`** / `400` / `422` / `429` | An import that goes on to enrich and image the products it imported, then sums them up. `{ key }`, an upload as `import.csv` takes it, and an `Idempotency-Key`. The same `400`, `422`s and `429` as `POST /jobs` for an `import.csv`, a replay included; `429 TOO_MANY_RUNNING_PIPELINES` while another of the caller's pipelines is running (D32). See §6.3e |
 | `GET` | `/pipelines/:id` | access | `200` | Its status, how many of its jobs of each type are in each status, and the summary once finished. 404 for a pipeline you don't own. See §6.3e |
@@ -537,9 +537,11 @@ Idempotency-Key: <opaque client string, see D1>
 
 ```jsonc
 { "success": true,
-  "data": { "id": "…uuid…", "status": "QUEUED", "type": "CHARGE", "createdAt": "…", "replayed": false },
+  "data": { "id": "…uuid…", "type": "CHARGE", "status": "QUEUED", "attempts": 0, "maxAttempts": 5, …, "replayed": false },
   "requestId": "01J…" }
 ```
+
+`data` is the whole job, as `GET /jobs/:id` shows it, with `replayed` added.
 
 A replay returns `202` with **the identical job id** and `"replayed": true`. It is not a `409`:
 the client asked for the job to exist and it does. Returning an error would push retry logic back
@@ -1023,8 +1025,8 @@ logs already redact; the line that closes a request names the key by its id (§1
 `ApiKeyGuard`, beside `JwtAuthGuard`, lets it in: `401` for a key no unrevoked key hashes to,
 `403 API_KEY_NOT_ALLOWED` on a route for a person, `403 API_KEY_SCOPE_MISSING` for a method its
 scopes do not cover. A key acts as its owner: the same ownership checks, the same rate limits and
-caps, counted per account (D32). `read` lets it make the `GET` requests of jobs, pipelines,
-uploads and products, `write` their `POST`s. It reaches nothing else: not `/auth`, not
+caps, counted per account (D32). `read` lets it make the `GET` requests of jobs, pipelines and
+products, `write` the `POST`s of jobs, pipelines and uploads. It reaches nothing else: not `/auth`, not
 `/api-keys`, not the socket. Only a session makes, lists and revokes keys, so a leaked key
 cannot make itself a successor or revoke its owner's others.
 
@@ -1049,7 +1051,8 @@ account or all. `API_KEYS_ENABLED=false` turns the feature off: no key is made
 (`403 API_KEYS_DISABLED`) and none authenticates, while owners can still list and revoke theirs.
 It is read at boot, so it takes a restart; revoking every key is the immediate stop. An account is
 made an admin in the database — `UPDATE "User" SET role = 'ADMIN' WHERE email = …` — and the role
-reaches its token at its next login. _Built in F.1 (the keys and their revoking) and F.2 (using
+reaches its token at its next login or refresh: within the access token's 15 minutes for a client
+that keeps its session alive. _Built in F.1 (the keys and their revoking) and F.2 (using
 them: A25, A26)._
 
 ### 6.4 Validation
@@ -1893,10 +1896,9 @@ that fed only `ConfigService` would leave those four on their defaults.
 | `LLM_PROVIDER` | `fake` \| `claude` | ✓ | ✓ | Default `fake`. Which model answers `ai.enrich` (§6.3d). The API reads it only because it builds every handler; it never asks the model. Forced to `fake` in every test tier |
 | `LLM_MODEL` | enum | ✓ | ✓ | Default `claude-sonnet-5-5`; or `claude-opus-5-5`, `claude-haiku-5-5`. A model without a known price is refused |
 | `ANTHROPIC_API_KEY` | str? | — | ✓ | Required with `LLM_PROVIDER=claude`; blank reads as unset. Every request is billed to it (D33) |
-| `JOB_MAX_ATTEMPTS` | int | ✓ | ✓ | Default ceiling |
 | `LOG_LEVEL` | enum | ✓ | ✓ | |
 | `CORS_ORIGINS` | csv | ✓ | — | The origins a browser may call from, over HTTP and the socket alike. Empty: none (§15.2) |
-| `TRUST_PROXY` | hops or csv? | ✓ | — | The proxy whose `X-Forwarded-For` names the client: a hop count, or its addresses (`loopback`, `linklocal`, `uniquelocal`, an address, `address/bits`). Unset or `false`: none, and the address is the connection's. `true` is refused, and so is an entry Express could not read, by name, before the API starts (§15.2) |
+| `TRUST_PROXY` | hops or csv? | ✓ | — | The proxy whose `X-Forwarded-For` names the client: a hop count, or its addresses (`loopback`, `linklocal`, `uniquelocal`, an address, `address/bits`). Unset, blank or `false`: none, and the address is the connection's. `true` is refused, and so is an entry Express could not read, by name, before the API starts (§15.2) |
 | `RATE_LIMITS` | bool | ✓ | — | Default `true`. `false` only in the test tiers, which register every account from one address |
 | `API_KEYS_ENABLED` | bool | ✓ | — | Default `true`. `false` turns every API key off: none is made, none authenticates. Read at boot (§6.3f) |
 | `ARGONID_TIME_COST` / `ARGONID_MEMORY_COST` | int | ✓ | — | Defaults `2` and `19456` (KiB): OWASP's minimum for Argon2id. Every registration and login pays it, so raise them as far as the host's latency allows, never lower |
@@ -3349,6 +3351,7 @@ A spec line that survives contact with code should be **edited, not defended**.
 | 2026-10-28 | §9.2 — `job.updated` carries `progress`, and progress emits are throttled to one per job per 500 ms with the last one always sent. The window governs the database write too: one clock, one staleness window, and it also bounds the write amplification a client could ask for with `steps: 100`. A12b registered for both halves. |
 | 2026-10-28 | §5, §6.2, §9.2, D22 — `CANCELLED` and `cancelRequested` added, with `POST /jobs/:id/cancel`. The API may finish only a `QUEUED` job; a `RUNNING` one is finished by the worker when its handler stops at a boundary. The worker checks the flag before claiming, so a cancel never strands a job and a retry never re-runs a cancelled handler. A cancel of a job that already succeeded or was dead-lettered is `409 JOB_ALREADY_FINISHED`; only an already-cancelled job answers `202`. §4.3's `progress` row corrected to `<=`. |
 | 2026-10-28 | §6.2, §14, D11 — **decided**: `POST /jobs/retry` re-drives dead letters by type, error code and dead-letter window, one bounded batch per call, writing outbox rows in the same transaction so the relay publishes them. A5c registered. The dead-letter error codes are one list the worker's writes are checked against at compile time. |
+| 2026-12-05 | §4.1, §6.2, §6.3, §6.3f, §11 — the fixes found after phase 11. Emails are lower-cased on the way in, and a migration lower-cases the stored ones and adds `CHECK (email = lower(email))`, so `Bob@x.com` and `bob@x.com` are one account. `TRUST_PROXY=false` or blank reads as `false`, not unset: `ConfigService` answered an unset value from `process.env`, and Express refused the raw `"false"` as a proxy's address, so the API did not start. `JOB_MAX_ATTEMPTS` removed: it was validated and never read, and a submit's default of 5 is the schema's. `GET /` is a 404, not "Hello World". The spec brought in line with the code: logout takes the access token and revokes every session; the bulk re-drive caps `ai.enrich` too; a submit answers with the whole job; a `read` key has no `GET` on uploads, which have none; a role reaches the token at a refresh too. |
 | 2026-12-04 | §15.4 — releases automated. After CI passes on a push to `main`, `deploy.yml` builds the ARM images and pushes them to GHCR, tagged with the commit. AWS Systems Manager then releases that commit on the server: an OIDC role trusted only for `main` may send only the `relay-release` document, which admits only a full commit hash. `release.sh` pins `RELAY_TAG`, pulls, starts the new release, and prunes old images. The server builds nothing; `compose.build.yml` keeps the build for rehearsals. No SSH from GitHub and no AWS key in it. |
 | 2026-12-04 | §15.4, §16 — 11.10: A18 on the server, at `817f0d3`. It passed: 100 of the heaviest images in 41 s, with no stall and no retry. The event loop was at most 168 ms late and Redis took at most 84 ms, three to five times the box's but well under 1 s. A DNS lookup waited up to 991 ms for a libuv thread, since two cores fill the pool; that does not delay a renewal and is not asserted. The CPU was 79% busy with no steal. D10 holds on the target host. |
 | 2026-12-04 | §15.4 — 11.7: a backup restored. The server's dump of 32 499 bytes, holding an account, 6 jobs and 3 products, went into a new, empty Postgres in 3 s, and all 10 tables matched the live database by row count and checksum. The comparison was shown to catch one renamed product. The backup image stops with `SIGTERM`: it inherited the Postgres image's `SIGINT`, which the shell held until its sleep ended, so every stop ended in a kill after the timeout. |
