@@ -1,0 +1,143 @@
+name: Deploy
+
+# After CI passes on main: build the images on an ARM runner (the server is
+# ARM), push them to GHCR tagged with the commit, and release that commit on
+# the server through AWS Systems Manager. No SSH port is open to GitHub and
+# no AWS key is stored here: the job proves itself to AWS with a short-lived
+# OIDC token, and its role may send one command document, relay-release
+# (TECH_SPEC §15.4).
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  # The commit main points at, released again: after a failed release, or to
+  # redo the first one.
+  workflow_dispatch:
+
+# One release at a time, and never cancelled halfway: a release stopped
+# between migrate and the restart would leave the server between two.
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  # GHCR wants the owner in lower case; github.repository_owner is not.
+  REGISTRY: ghcr.io/artemrozzhivin
+  SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+  RELAY_URL: https://relay-jobs.duckdns.org
+
+jobs:
+  images:
+    # workflow_run's branch filter also matches a fork's pull request from a
+    # branch named main. Only a push to this repository's main releases.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SHA }}
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The API and the worker share one image; migrate is the build stage,
+      # which carries the Prisma CLI.
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: runtime
+          push: true
+          tags: |
+            ${{ env.REGISTRY }}/relay-api:${{ env.SHA }}
+            ${{ env.REGISTRY }}/relay-api:main
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=app
+          cache-to: type=gha,scope=app,mode=max
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: migrate
+          push: true
+          tags: |
+            ${{ env.REGISTRY }}/relay-api-migrate:${{ env.SHA }}
+            ${{ env.REGISTRY }}/relay-api-migrate:main
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=app
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: deploy/backup
+          push: true
+          tags: |
+            ${{ env.REGISTRY }}/relay-backup:${{ env.SHA }}
+            ${{ env.REGISTRY }}/relay-backup:main
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=backup
+          cache-to: type=gha,scope=backup,mode=max
+
+  release:
+    needs: images
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: eu-central-1
+
+      - name: Release on the server
+        env:
+          INSTANCE: ${{ vars.RELAY_INSTANCE_ID }}
+        run: |
+          id=$(aws ssm send-command \
+            --instance-ids "$INSTANCE" \
+            --document-name relay-release \
+            --parameters "sha=$SHA" \
+            --comment "relay ${SHA:0:7}" \
+            --query Command.CommandId --output text)
+          echo "command $id"
+
+          # Polled rather than `aws ssm wait`, which gives up after 100 s, and
+          # the first pull of the images takes longer.
+          for _ in $(seq 1 120); do
+            status=$(aws ssm get-command-invocation --command-id "$id" --instance-id "$INSTANCE" \
+              --query Status --output text 2>/dev/null || echo Pending)
+            case "$status" in Pending|InProgress|Delayed) sleep 5 ;; *) break ;; esac
+          done
+
+          aws ssm get-command-invocation --command-id "$id" --instance-id "$INSTANCE" \
+            --query StandardOutputContent --output text
+          if [ "$status" != Success ]; then
+            echo "::error::release ended $status"
+            aws ssm get-command-invocation --command-id "$id" --instance-id "$INSTANCE" \
+              --query StandardErrorContent --output text
+            exit 1
+          fi
+
+      - name: The live API answers
+        run: |
+          for _ in $(seq 1 24); do
+            curl -fsS --max-time 5 "$RELAY_URL/ready" && exit 0
+            sleep 5
+          done
+          echo "::error::$RELAY_URL/ready did not answer after the release"
+          exit 1
