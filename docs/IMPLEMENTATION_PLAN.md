@@ -647,10 +647,12 @@ Each step is motivated by the failure of the one before it.
   _Two pinned cores in a laptop's VM are a model of a 2-vCPU server, not one._
   ```
 
-- [ ] **11.11 · Releases deploy themselves.** A merge to `main` that passes CI builds the ARM
+- [x] **11.11 · Releases deploy themselves.** A merge to `main` that passes CI builds the ARM
   images on GitHub, pushes them to GHCR, and releases them on the server through AWS Systems
   Manager. GitHub has no SSH and holds no AWS key; its role may send only `relay-release`, which
   takes a commit hash (§15.4). Added 2026-12-04, after the first releases were run by hand.
+  **Done 2026-12-08:** `8827212` released by itself: images built in 3 min, released in 55 s,
+  `/ready` answering. The trust policy names the repository by id (§15.4).
   ```
   _A release someone has to remember is one that waits, or gets done differently each time._
   ```
@@ -666,7 +668,8 @@ Each step is motivated by the failure of the one before it.
 Found while rehearsing the deploy and refreshing the dashboard's guide (`relay-front/docs/relay/`).
 None blocks the deploy. Each one that changes the contract is mirrored in that guide.
 
-- [ ] **Small fixes**
+- [x] **Small fixes** — done 2026-12-05. `JOB_MAX_ATTEMPTS` removed rather than wired: the submit's
+  default of 5 is the schema's, and no deployment set it.
   - `TRUST_PROXY=false` or blank stops the API at boot. The schema reads both as unset, but
     `ConfigService` then falls back to the raw string, which Express refuses
     (`src/config/env.schema.ts:41`, `src/configure-app.ts:36`).
@@ -677,7 +680,7 @@ None blocks the deploy. Each one that changes the contract is mirrored in that g
   - `TooManyApiKeysError` says "At most 1 API keys".
   - `GET /` still answers "Hello World".
   - `.env.example` names `CORS_ORIGINS=http://localhost:3000`; the dashboard runs on 3001.
-- [ ] **The written contract**
+- [x] **The written contract** — done 2026-12-05.
   - The OpenAPI introduction (`src/docs/api-docs.ts`) says refresh needs a token, offers a `GET`
     on uploads, leaves `details` out of the error shape, and calls every list newest first.
   - TECH_SPEC disagrees with the code on:

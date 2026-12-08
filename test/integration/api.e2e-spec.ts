@@ -47,6 +47,11 @@ describe('the job API contract', () => {
     await request(server).get('/health').expect(200);
   });
 
+  // Nothing lives at the root: the reference is at /docs, liveness at /health.
+  it('answers nothing at the root', async () => {
+    await request(server).get('/').expect(404);
+  });
+
   it('refuses an unauthenticated submit', async () => {
     await request(server)
       .post('/jobs')

@@ -46,7 +46,11 @@ export class AuthController {
   @RateLimit(5, hours(1))
   @Public()
   @ApiOperation({ summary: 'Make an account' })
-  @ApiData(HttpStatus.CREATED, userView, 'The account')
+  @ApiData(
+    HttpStatus.CREATED,
+    userView,
+    'The account, its email lower-cased: one address is one account in any case',
+  )
   @Post('/register')
   async register(@Body({ schema: registerSchema }) body: RegisterInput) {
     const result = await this.authService.register(body);
