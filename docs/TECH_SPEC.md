@@ -2880,6 +2880,40 @@ M10's box stood in for this host's cores (D10, §15.3). This is the one run on t
 
 D10's re-measurement on the target host is done: concurrency 5, with renders in-process, holds.
 
+#### Releases — written 2026-12-04
+
+Until now, a release was someone on the server running `git pull` and a build. Now a merge to
+`main` releases itself, and the server no longer builds anything.
+
+- **CI builds the images** (`.github/workflows/deploy.yml`):
+  - It runs after CI passes, on a push to this repository's `main` only. A pull request from a
+    fork, from a branch it named `main`, matches the trigger's branch filter too, so the job also
+    checks the event and the repository.
+  - On an ARM runner, as the server is, it builds three images: the API and worker, `migrate`, and
+    `backup`.
+  - They go to GHCR, tagged with the commit and with `main`.
+  - So the server keeps only the images it runs, and a `t4g.micro`, which has too little memory to
+    build, becomes possible.
+- **AWS Systems Manager carries the release.** GitHub is never given SSH: port 22 stays open to
+  one address only.
+  - The job takes an AWS role through GitHub's OIDC token. The role trusts only this repository's
+    `main`, and no AWS key is stored in GitHub.
+  - That role may send exactly one command document, `relay-release` (`deploy/ssm-release.yml`),
+    to exactly this instance.
+  - The document takes a full commit hash and nothing else (`^[0-9a-f]{40}$`). It fast-forwards
+    the server's checkout to that commit, then runs `deploy/release.sh`.
+  - So a stolen workflow can at worst release a commit already on `main`.
+- **`release.sh`** writes `RELAY_TAG=<commit>` into `.env`, pulls, and runs `up --wait`. migrate
+  runs first, and a failed one leaves the running containers as they were. It then prunes the
+  images no container uses.
+  - Rollback is `release.sh` with an earlier commit; GHCR keeps every release's images.
+- **The workflow then checks the live API:** `/ready` must answer within two minutes, or the
+  deploy fails where it can be seen.
+- **The instance role gains `AmazonSSMManagedInstanceCore`,** which the agent needs to register.
+  Ubuntu's image already runs the agent.
+- **Building by hand stays possible:** `compose.build.yml` adds the build sections back, for a
+  rehearsal or a release CI cannot make.
+
 ---
 
 ## 16. Open decisions register
@@ -3315,6 +3349,7 @@ A spec line that survives contact with code should be **edited, not defended**.
 | 2026-10-28 | §9.2 — `job.updated` carries `progress`, and progress emits are throttled to one per job per 500 ms with the last one always sent. The window governs the database write too: one clock, one staleness window, and it also bounds the write amplification a client could ask for with `steps: 100`. A12b registered for both halves. |
 | 2026-10-28 | §5, §6.2, §9.2, D22 — `CANCELLED` and `cancelRequested` added, with `POST /jobs/:id/cancel`. The API may finish only a `QUEUED` job; a `RUNNING` one is finished by the worker when its handler stops at a boundary. The worker checks the flag before claiming, so a cancel never strands a job and a retry never re-runs a cancelled handler. A cancel of a job that already succeeded or was dead-lettered is `409 JOB_ALREADY_FINISHED`; only an already-cancelled job answers `202`. §4.3's `progress` row corrected to `<=`. |
 | 2026-10-28 | §6.2, §14, D11 — **decided**: `POST /jobs/retry` re-drives dead letters by type, error code and dead-letter window, one bounded batch per call, writing outbox rows in the same transaction so the relay publishes them. A5c registered. The dead-letter error codes are one list the worker's writes are checked against at compile time. |
+| 2026-12-04 | §15.4 — releases automated. After CI passes on a push to `main`, `deploy.yml` builds the ARM images and pushes them to GHCR, tagged with the commit. AWS Systems Manager then releases that commit on the server: an OIDC role trusted only for `main` may send only the `relay-release` document, which admits only a full commit hash. `release.sh` pins `RELAY_TAG`, pulls, starts the new release, and prunes old images. The server builds nothing; `compose.build.yml` keeps the build for rehearsals. No SSH from GitHub and no AWS key in it. |
 | 2026-12-04 | §15.4, §16 — 11.10: A18 on the server, at `817f0d3`. It passed: 100 of the heaviest images in 41 s, with no stall and no retry. The event loop was at most 168 ms late and Redis took at most 84 ms, three to five times the box's but well under 1 s. A DNS lookup waited up to 991 ms for a libuv thread, since two cores fill the pool; that does not delay a renewal and is not asserted. The CPU was 79% busy with no steal. D10 holds on the target host. |
 | 2026-12-04 | §15.4 — 11.7: a backup restored. The server's dump of 32 499 bytes, holding an account, 6 jobs and 3 products, went into a new, empty Postgres in 3 s, and all 10 tables matched the live database by row count and checksum. The comparison was shown to catch one renamed product. The backup image stops with `SIGTERM`: it inherited the Postgres image's `SIGINT`, which the shell held until its sleep ended, so every stop ended in a kill after the timeout. |
 | 2026-12-04 | §15.4 — deployed at `https://relay-jobs.duckdns.org`, at `04e8e1c`. HTTPS carries a Let's Encrypt certificate. A job, an upload to the prod bucket through the instance role, and an import that read it back all finished. A reboot brought every service back with none restarted: SSH answered 9 s after the command, `/ready` 6 s later, and the data was still there. `ufw` does not guard Docker's published ports, so the security group is their boundary. |
