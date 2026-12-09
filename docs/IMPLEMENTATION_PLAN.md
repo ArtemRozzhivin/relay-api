@@ -1085,26 +1085,34 @@ after the demo (D33).
 # PI · Billing
 
 **Goal:** a real Stripe subscription integration with plan limits enforced by the API.
-**Spec:** to be written as `docs/BILLING_SPEC.md` **at the start of this phase, not before** —
-subscription fields move between Stripe API versions and a spec written now would be stale.
-_Consumes: D27._
+**Spec:** [`docs/BILLING_SPEC.md`](BILLING_SPEC.md), written 2026-12-09 at the start of the phase,
+against `stripe@23.3.0`. Free and Pro ($19), Stripe in test mode, the AI limit counted in products,
+and a daily budget for the whole server (B1).
+_Consumes: D27, D33._
 
-Shape only, so the earlier phases leave room for it:
+### Tasks
 
-- [ ] Webhook endpoint with signature verification over the **raw** body, `StripeEvent` dedupe by
-  `eventId`, and the work done on Relay's own queue
-- [ ] Local state rebuilt by **fetching the subscription from Stripe**, never from event payload
-  order
-- [ ] `EntitlementsService` as the single answer to "what plan, which limits, how much used"
-- [ ] Quota consumed through `SideEffect` with `effectKey = '<jobId>:quota:<batchIndex>'` (D27), so
-  a retried batch cannot consume twice
-- [ ] Count limits checked inside a transaction; a downgrade **disables** surplus resources and
-  never deletes them
-- [ ] **AI spend per account.** Until this phase nothing limits it: the AI queue's 20 jobs a minute
-  bound every account together, so one account can use all of it. Each job already records what
-  its requests cost (`modelUsage`, D.6), which is what a plan's AI limit counts. Decided
-  2026-11-24 to wait for billing rather than add an interim cap; revised 2026-11-26 (D33): the
-  real model is built in PJ, and a public deployment gets a key only with a limit (M11.9)
+I.1 and I.2 need no Stripe account, so they come first while the owner sets one up (B11).
+
+- [ ] **I.1 · Plans and their limits** — `Plan`, `Subscription`, `ApiKey.disabledAt`,
+  `src/billing/plans.ts`, and `EntitlementsService` as the single answer to "what plan, which
+  limits, how much used". Products and API keys read their limit from the plan, inside the
+  transaction that acts on it. A plan change **disables** surplus keys and never deletes anything
+  (B2, B3, B5)
+- [ ] **I.2 · What the model may spend** — `UsageCounter` and `AiSpendDay`. `ai.enrich` takes the
+  account's allowance through `SideEffect` with `effectKey = '<jobId>:quota'` (D27), so a retried
+  batch cannot count twice, and checks the server's `AI_DAILY_BUDGET_USD` before every request
+  (B6). Until now nothing limited it: the AI queue's 20 jobs a minute bound every account together
+- [ ] **I.3 · Checkout and the Portal** — `StripeGateway`, `GET /billing`, `POST /billing/checkout`
+  and `POST /billing/portal`; the contract mirrored in the dashboard's guide (B4.1, B4.2, B7)
+- [ ] **I.4 · The webhook and the sync** — signature over the **raw** body, `StripeEvent` dedupe by
+  `eventId`, the `billing` queue, and the account's row rebuilt by **fetching from Stripe**, never
+  from an event's payload or the order events came in (B4.3, B4.4)
+- [ ] **I.5 · Live in test mode** — the B9 run by hand with the Stripe CLI, then the server's
+  webhook endpoint and env (B11)
+- [ ] **I.6 · The real model on the server** — D33's condition met: the Console limit set,
+  `LLM_PROVIDER=claude`, the key and `AI_DAILY_BUDGET_USD` in the server's env, and one pipeline
+  enriched there
 
 ### Done when
 
