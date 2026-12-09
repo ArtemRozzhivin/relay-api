@@ -6,6 +6,9 @@ An async job-processing API where a submitted job runs its side effect **exactly
 in a state that says why. No lost work, no duplicated work, no silent partial work, and each of
 those claims has a test that kills real processes to prove it.
 
+**Live at [relay-jobs.duckdns.org](https://relay-jobs.duckdns.org/docs)**, with the API reference at
+`/docs`.
+
 ## What it does
 
 - **Jobs over HTTP.** `POST /jobs` with an `Idempotency-Key` answers `202` at once; a separate
@@ -27,6 +30,49 @@ those claims has a test that kills real processes to prove it.
 - **API keys** for a seller's own scripts, with read and write scopes, and the reference at `/docs`.
 - **Live progress.** Status and progress reach the browser over Socket.IO, while `GET /jobs/:id`
   stays the source of truth a client reconciles with after a reconnect.
+
+## How it fits together
+
+```mermaid
+flowchart LR
+    client(["Client<br/>the dashboard or a seller's script"])
+
+    subgraph API["API process"]
+        routes["HTTP routes"]
+        relay["Outbox relay"]
+        socket["Socket.IO"]
+    end
+
+    subgraph Worker["Worker process"]
+        handlers["import.csv · image.process · ai.enrich"]
+    end
+
+    pg[("Postgres<br/>the source of truth")]
+    redis[("Redis<br/>BullMQ · pub/sub")]
+    s3[("S3")]
+    web["Seller image URLs<br/>public addresses only"]
+    llm["Claude, or a built-in fake"]
+
+    client -->|"POST /jobs → 202"| routes
+    routes -->|"the Job and its Outbox row,<br/>in one transaction"| pg
+    routes -->|enqueue| redis
+    pg -.->|unpublished rows| relay
+    relay -->|"publishes what the API did not"| redis
+    redis -->|"at least once"| handlers
+    handlers -->|"conditional UPDATE<br/>under its lease"| pg
+    handlers --> s3
+    handlers --> web
+    handlers --> llm
+    handlers -->|job.updated| redis
+    redis -->|job.updated| socket
+    socket -->|live progress| client
+    client -->|"presigned POST:<br/>the file skips the API"| s3
+```
+
+Postgres is the source of truth and Redis only delivers, at least once. Every write a worker makes
+is a conditional `UPDATE` carrying the lease it claimed the job with, so a worker the queue has
+given up on matches no rows. A job reaches Redis from the request that made it or, if that
+process died first, from the outbox relay, which publishes every row the API did not.
 
 ## What is guaranteed, and how it is proven
 
@@ -60,25 +106,27 @@ nothing.
 The full list, with the SQL each test checks, is §14 of the
 [technical specification](docs/TECH_SPEC.md#14-verification-plan).
 
-## How it fits together
+## Measured
 
-```
-client ──HTTP──► API ──► Postgres: the Job and its Outbox row, in one transaction
-                  │
-                  └──► BullMQ on Redis ◄── outbox relay: publishes whatever the API did not
-                           │
-                           ▼
-                        worker ──► Postgres: status, progress, products
-                           │   ├─► S3: reads uploads; writes error reports and product images
-                           │   ├─► the web: seller image URLs, through the guard (public only)
-                           │   └─► the language model: Claude, or a built-in fake
-                           ▼
-client ◄─Socket.IO─ API ◄─Redis pub/sub─ job.updated
-```
+| What | Result |
+| --- | --- |
+| Sustained load | 50 jobs a second for 10 minutes: a submit answered in 4.9 ms at p95, 7.7 ms at p99 |
+| Burst | 2 000 submits taken in under 3 s, some 700 a second |
+| Ceiling | 100 jobs a second as built; 300 with 20 slots a worker, a submit 25 ms at p95 |
+| Nothing lost or doubled | 62 402 jobs: every submit accepted, every job finished, none claimed twice. With a worker killed mid-run, each of 6 000 charges was written once |
+| Paging | The last page of 20 000 products in 0.019 ms by cursor, against 6.3 ms by offset |
+| On the server | 100 of the heaviest images in 41 s on two Graviton vCPUs, with no stall |
+| A release | About 4 minutes from a green CI to live: the images built in 3, the server switched in 55 s |
+| A restore | The server's nightly dump, 32 KB, into an empty database in 3 s, every table equal by count and checksum |
+| AI cost | $0.013 a batch of 20 products on Claude Sonnet, about $3.20 for a full store of 5 000 |
+| Tests | 833: 356 unit, 428 integration and 49 assertions. 94% of lines and 88% of branches covered by the unit and integration tiers together |
 
-Postgres is the source of truth and Redis only delivers, at least once. Every write a worker makes
-is a conditional `UPDATE` carrying the lease it claimed the job with, so a worker the queue has
-given up on matches no rows.
+The load figures come from k6 against _the box_: the API, two workers and Redis on two pinned
+cores and 4 GB, in Docker on a laptop ([§15.3](docs/TECH_SPEC.md#153-phase-10--written-2026-11-26)).
+It stands in for a small server; they were not measured on one. The server figures are from the AWS `t4g.small` the live API runs on
+([§15.4](docs/TECH_SPEC.md#154-phase-11--written-2026-12-04)); paging is
+[D14](docs/TECH_SPEC.md#16-open-decisions-register), and the AI cost
+[D33](docs/TECH_SPEC.md#16-open-decisions-register). Coverage was measured on 2026-12-08.
 
 ## Stack
 
@@ -138,12 +186,27 @@ worker, so it needs the stack running, as the assertions do. It costs about two 
 | ----------- | -------------------------- | ----------------------------------------------------------------------- |
 | Unit        | `npm test`                 | Services, schemas and pure helpers, in memory                           |
 | Integration | `npm run test:integration` | The HTTP contract and the handlers, against real Postgres, Redis and S3 |
-| Assertions  | `npm run test:assertions`  | The guarantees above, with real API and worker processes; ~16 minutes   |
+| Assertions  | `npm run test:assertions`  | The guarantees above, with real API and worker processes; ~18 minutes   |
 
 CI runs all three on every pull request. They always use the fake model, whatever `.env` says.
 Set `RELAY_WORKER_CPUSET=0,1` to run the assertions' workers in the load box's image on two pinned
 cores, as a small server would; build it first with `docker compose -f load/compose.yml build api`.
 `npm run test:live` is the one that calls the real one, and only by hand.
+
+### Watch one guarantee hold
+
+A3 is the headline. Six charges run; the worker is `SIGKILL`ed once every ledger row is written;
+a second worker takes the jobs back; each charge is still written once. With the stack from _Run
+it locally_ up, and no API or worker of your own running (the harness starts its own, and refuses
+to start beside a stray one):
+
+```bash
+npm run test:assertions -- a3-crash-mid-charge
+```
+
+It builds, then runs the API and both workers as separate OS processes, in about a minute. Any
+other row of the table runs the same way, by its file's name in
+[`test/assertions/`](test/assertions).
 
 ## Load tests
 
@@ -181,12 +244,11 @@ The box's API answers on port 3100 and its Postgres on 5433.
 
 ## Deployment
 
-**Live at [relay-jobs.duckdns.org](https://relay-jobs.duckdns.org/docs)**, where the API reference
-is served at `/docs`.
-
 One server runs everything from [`deploy/compose.yml`](deploy/compose.yml): Caddy for HTTPS, the
 API, a worker, Redis and Postgres. Only Caddy is reachable from outside
-([§15.4](docs/TECH_SPEC.md#154-phase-11--written-2026-12-04)).
+([§15.4](docs/TECH_SPEC.md#154-phase-11--written-2026-12-04)). Its worker runs the fake model:
+anyone may sign up there, and nothing yet limits what one account spends on AI
+([D33](docs/TECH_SPEC.md#16-open-decisions-register)).
 
 **A merge to `main` releases itself.** Once CI passes,
 [`deploy.yml`](.github/workflows/deploy.yml) builds the images on an ARM runner, pushes them to

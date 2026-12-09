@@ -20,7 +20,7 @@ in a runnable, demonstrable state.
 - [x] **M8** · Observability and hardening
 - [x] **M9** · Test harness and CI
 - [ ] **M10** · Load testing
-- [ ] **M11** · Deployment
+- [x] **M11** · Deployment
 
 ### Product phases — the real-job proposal (2026-10-24)
 
@@ -30,7 +30,7 @@ in a runnable, demonstrable state.
 - [x] **PD** · `ai.enrich`
 - [x] **PE** · Pipeline fan-out
 - [x] **PF** · API keys and public docs
-- [ ] **PJ** · A real model for `ai.enrich`
+- [x] **PJ** · A real model for `ai.enrich`
 - [ ] **PH** · Presentation — README, diagram, demo
 - [ ] **PI** · Billing
 
@@ -635,8 +635,10 @@ Each step is motivated by the failure of the one before it.
   with a 500. Without CORS a browser's presigned POST is refused, though every script and test
   passes._
   ```
-- [ ] **11.9 · Decide what the deployed worker may spend on AI** (D33) — a daily AI budget per
+- [x] **11.9 · Decide what the deployed worker may spend on AI** (D33) — a daily AI budget per
   account, counted from the cost each job records, before it gets a key; or it stays on the fake.
+  **Decided 2026-12-09: it stays on the fake.** `deploy/compose.yml` sets `LLM_PROVIDER=fake`, and
+  the server holds no key until PI limits each account's spend.
   ```
   _A key on a public server with no per-account limit lets any sign-up spend the owner's money._
   ```
@@ -1061,10 +1063,14 @@ after the demo (D33).
 
 # PH · Presentation
 
-- [ ] README: problem → architecture diagram → the reliability guarantees and the assertion that
-  proves each → screenshots → how to run
-- [ ] `docker compose up` starts API, worker, Postgres, Redis, MinIO
-- [ ] A 60-second demo script that includes killing a worker mid-run
+- [x] README: problem → architecture diagram → the reliability guarantees and the assertion that
+  proves each → screenshots → how to run. **Done 2026-12-09:** the diagram in Mermaid, which
+  GitHub draws; the measured figures in place of screenshots; A3 run by its file's name.
+- **Dropped 2026-12-09, by the owner:**
+  - ~~`docker compose up` starts API, worker, Postgres, Redis, MinIO~~. The root compose file
+    starts Postgres and Redis, and `deploy/compose.yml` with `compose.build.yml` runs the whole
+    stack on a laptop.
+  - ~~A 60-second demo script that includes killing a worker mid-run~~. A3 is that run.
 
 ### Done when
 
