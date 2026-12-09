@@ -66,7 +66,10 @@ taken by the code around it.
 ### Job types in v1
 
 Two deliberately fake types exercise the *machinery*, which is the subject; the product phases
-add real ones on top of it:
+add real ones on top of it. **The fake two are the tests' alone** (2026-12-09): the API takes them
+only with `TEST_JOB_TYPES` on (§11), which every test tier and the load box set and production does
+not. Off, a submit naming one is a `400` like any unknown type, and neither is in `/docs`, the
+`type` filters or the metrics.
 
 | Type | Behaviour | Why it exists |
 |---|---|---|
@@ -1893,6 +1896,7 @@ that fed only `ConfigService` would leave those four on their defaults.
 | `RELAY_FAULT_SKIP_ABANDON` | bool | — | ✓ | Tests only (A5d). Default `false` |
 | `RELAY_FAULT_AFTER_FAN_OUT` | bool | — | ✓ | Tests only (A23): fails an import's first attempt right after its fan-out commits. Default `false` |
 | `FAKE_LLM_DIRECTIVES` | bool | ✓ | ✓ | Tests only: the fake model obeys `[llm:…]` in product names (§6.3d). Default `false`; never in production |
+| `TEST_JOB_TYPES` | bool | ✓ | ✓ | Tests and the load box only: `POST /jobs` takes `MOCK` and `CHARGE` (§2). Default `false`; never in production. Read as `jobs.schema.ts` loads, since the submit's schema is a decorator's, so each entry point loads `.env` first |
 | `LLM_PROVIDER` | `fake` \| `claude` | ✓ | ✓ | Default `fake`. Which model answers `ai.enrich` (§6.3d). The API reads it only because it builds every handler; it never asks the model. Forced to `fake` in every test tier |
 | `LLM_MODEL` | enum | ✓ | ✓ | Default `claude-sonnet-5-5`; or `claude-opus-5-5`, `claude-haiku-5-5`. A model without a known price is refused |
 | `ANTHROPIC_API_KEY` | str? | — | ✓ | Required with `LLM_PROVIDER=claude`; blank reads as unset. Every request is billed to it (D33) |
@@ -3357,6 +3361,7 @@ A spec line that survives contact with code should be **edited, not defended**.
 | 2026-10-28 | §9.2 — `job.updated` carries `progress`, and progress emits are throttled to one per job per 500 ms with the last one always sent. The window governs the database write too: one clock, one staleness window, and it also bounds the write amplification a client could ask for with `steps: 100`. A12b registered for both halves. |
 | 2026-10-28 | §5, §6.2, §9.2, D22 — `CANCELLED` and `cancelRequested` added, with `POST /jobs/:id/cancel`. The API may finish only a `QUEUED` job; a `RUNNING` one is finished by the worker when its handler stops at a boundary. The worker checks the flag before claiming, so a cancel never strands a job and a retry never re-runs a cancelled handler. A cancel of a job that already succeeded or was dead-lettered is `409 JOB_ALREADY_FINISHED`; only an already-cancelled job answers `202`. §4.3's `progress` row corrected to `<=`. |
 | 2026-10-28 | §6.2, §14, D11 — **decided**: `POST /jobs/retry` re-drives dead letters by type, error code and dead-letter window, one bounded batch per call, writing outbox rows in the same transaction so the relay publishes them. A5c registered. The dead-letter error codes are one list the worker's writes are checked against at compile time. |
+| 2026-12-09 | §2, §11 — `MOCK` and `CHARGE` are the tests' alone. `TEST_JOB_TYPES`, off by default, decides whether `POST /jobs` takes them; every test tier and the load box switch it on. Off, a submit naming one is a `400`, and neither is in `/docs`, the `type` filters or the metrics. The worker keeps their handlers, so a job made while it was on still runs. The API loads `.env` before any module, as the worker does, since the switch is read as the submit's schema loads. |
 | 2026-12-09 | D33 — 11.9 decided: the deployed worker stays on the fake model, and the server gets no key until PI limits each account's spend. M11 done, with 11.6 left out by decision (one API instance). PH done as the README: a diagram, the measured figures, and how to run A3 by its file's name. The compose file starting every service and the demo script were dropped by the owner. |
 | 2026-12-08 | §15.4 — 11.11 done: the first release went out by itself, at `8827212`. GitHub built the three images in 3 min and Systems Manager released them in 55 s; `/ready` answered. The role's trust policy names the repository by id: it has GitHub's immutable OIDC subject, and a policy naming it only by `owner/repo` refused the token. |
 | 2026-12-05 | §4.1, §6.2, §6.3, §6.3f, §11 — the fixes found after phase 11. Emails are lower-cased on the way in, and a migration lower-cases the stored ones and adds `CHECK (email = lower(email))`, so `Bob@x.com` and `bob@x.com` are one account. `TRUST_PROXY=false` or blank reads as `false`, not unset: `ConfigService` answered an unset value from `process.env`, and Express refused the raw `"false"` as a proxy's address, so the API did not start. `JOB_MAX_ATTEMPTS` removed: it was validated and never read, and a submit's default of 5 is the schema's. `GET /` is a 404, not "Hello World". The spec brought in line with the code: logout takes the access token and revokes every session; the bulk re-drive caps `ai.enrich` too; a submit answers with the whole job; a `read` key has no `GET` on uploads, which have none; a role reaches the token at a refresh too. |

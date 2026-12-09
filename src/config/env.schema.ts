@@ -93,6 +93,10 @@ export const sharedEnvSchema = z.object({
   // Whether the fake model obeys `[llm:…]` in product names (§6.3d). On only
   // for the tests, like the RELAY_FAULT_ switches: never in production.
   FAKE_LLM_DIRECTIVES: z.stringbool().default(false),
+  // Whether `POST /jobs` takes MOCK and CHARGE, the engine's test types
+  // (§2). On only for the tests and the load box: no seller needs them, and
+  // off they are in neither the API nor /docs.
+  TEST_JOB_TYPES: z.stringbool().default(false),
 });
 
 export const apiEnvSchema = sharedEnvSchema.extend({

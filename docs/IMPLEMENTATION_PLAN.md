@@ -692,6 +692,10 @@ None blocks the deploy. Each one that changes the contract is mirrored in that g
     - a `read` key on uploads;
     - a role change (it reaches the token at the next refresh too);
     - `JOB_MAX_ATTEMPTS`.
+- [x] **`MOCK` and `CHARGE` for the tests alone** — done 2026-12-09, asked by the owner: no seller
+  needs them. Hidden rather than deleted, since 20 assertions, 10 integration files and the load
+  tests run on them. `TEST_JOB_TYPES`, off by default, decides whether `POST /jobs` takes them;
+  off, they are in neither the API nor `/docs` (§2, §11).
 - [ ] **What the dashboard lacks**, worked around in its guide for now:
   - `/auth/me`; refresh returns no user;
   - `type` and `pipelineId` on `job.updated`;

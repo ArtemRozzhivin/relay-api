@@ -1,3 +1,6 @@
+// First, before any module: whether the API takes the test job types is read
+// from process.env as jobs.schema.ts loads, so .env must be loaded by then.
+import './load-env.js';
 import { NestFactory } from '@nestjs/core';
 import { ConfigService } from '@nestjs/config';
 import type { NestExpressApplication } from '@nestjs/platform-express';

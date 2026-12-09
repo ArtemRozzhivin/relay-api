@@ -13,6 +13,8 @@ export default defineConfig({
       RATE_LIMITS: 'false',
       // Whatever .env names: no test pays for a request to a model.
       LLM_PROVIDER: 'fake',
+      // The engine's tests run on MOCK and CHARGE, which only tests switch on.
+      TEST_JOB_TYPES: 'true',
     },
     fileParallelism: false,
     testTimeout: 60_000,

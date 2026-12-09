@@ -11,7 +11,11 @@ export default defineConfig({
     include: ['**/*.spec.ts'],
     exclude: ['test/assertions/**', 'node_modules/**', 'dist/**'],
     // Whatever .env names: no test pays for a request to a model.
-    env: { LLM_PROVIDER: 'fake' },
+    env: {
+      LLM_PROVIDER: 'fake',
+      // The engine's tests run on MOCK and CHARGE, which only tests switch on.
+      TEST_JOB_TYPES: 'true',
+    },
 
     // `include` alone decides what is reported in Vitest 4 (`all` was removed),
     // so untested files read as 0% rather than vanishing from the average.
