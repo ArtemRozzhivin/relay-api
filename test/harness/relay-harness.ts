@@ -20,6 +20,8 @@ import {
 } from '../../src/jobs/delivery/job-queue.js';
 import { workerEnvSchema } from '../../src/config/env.schema.js';
 import { postUploadForm } from '../support/upload-form.js';
+import { putOnPlan } from '../support/db.js';
+import type { Plan } from '../../src/generated/prisma/enums.js';
 
 const QUEUE_PREFIX = 'bull:relay-jobs';
 
@@ -466,7 +468,12 @@ export class RelayHarness {
     };
   }
 
-  async signUp(label = 'user'): Promise<Account> {
+  /**
+   * A new account, logged in. On Free like every new account unless `plan`
+   * says otherwise: a test importing more than Free's 500 products asks for
+   * Pro.
+   */
+  async signUp(label = 'user', plan: Plan = 'FREE'): Promise<Account> {
     const email = `${label}-${Date.now()}-${Math.random()
       .toString(36)
       .slice(2, 8)}@example.com`;
@@ -485,6 +492,10 @@ export class RelayHarness {
     const user = await this.prisma.user.findUniqueOrThrow({
       where: { email },
     });
+
+    if (plan !== 'FREE') {
+      await putOnPlan(this.prisma, user.id, plan);
+    }
 
     return { id: user.id, email, token: body.data.accessToken };
   }

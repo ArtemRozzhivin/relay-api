@@ -4,14 +4,16 @@ import { PrismaModule } from '../../src/prisma/prisma.module.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { ProductsModule } from '../../src/products/products.module.js';
 import {
-  PRODUCTS_PER_ACCOUNT,
   ProductsService,
   type ProductRow,
 } from '../../src/products/products.service.js';
+import { PLAN_LIMITS } from '../../src/billing/plans.js';
+import type { Plan } from '../../src/generated/prisma/enums.js';
 import {
   createTestModule,
   createThrowawayUser,
   deleteUsers,
+  putOnPlan,
 } from '../support/db.js';
 import { whileLastPlaceIsTaken } from '../support/account-lock.js';
 
@@ -214,16 +216,20 @@ describe('the product upsert', () => {
     expect(await catalog(userId)).toEqual([]);
   });
 
-  describe("the store's limit", () => {
-    // A store `missing` places short of its limit, one of them a known sku.
-    const nearlyFull = async (missing: number) => {
+  describe.each(['FREE', 'PRO'] as const)("the store's limit on %s", (plan) => {
+    const limit = PLAN_LIMITS[plan].products;
+
+    // A store `missing` places short of its plan's limit, one of them a known
+    // sku.
+    const nearlyFull = async (missing: number, on: Plan = plan) => {
       const userId = await store();
 
+      await putOnPlan(prisma, userId, on);
       await prisma.product.createMany({
-        data: Array.from(
-          { length: PRODUCTS_PER_ACCOUNT - missing },
-          (_, n) => ({ userId, ...row(n === 0 ? 'KNOWN' : `HELD-${n}`) }),
-        ),
+        data: Array.from({ length: limit - missing }, (_, n) => ({
+          userId,
+          ...row(n === 0 ? 'KNOWN' : `HELD-${n}`),
+        })),
       });
 
       return userId;
@@ -231,6 +237,9 @@ describe('the product upsert', () => {
 
     const withinLimit = (userId: string, rows: ProductRow[]) =>
       prisma.$transaction((tx) => products.upsertWithinLimit(userId, rows, tx));
+
+    const newRows = (prefix: string, count: number) =>
+      Array.from({ length: count }, (_, n) => row(`${prefix}-${n}`));
 
     it('always writes a sku the store has, and new ones while there is room, in order', async () => {
       const userId = await nearlyFull(2);
@@ -242,10 +251,8 @@ describe('the product upsert', () => {
           row('N-2'),
           row('N-3'),
         ]),
-      ).toEqual({ written: 3, refused: ['N-3'] });
-      expect(await prisma.product.count({ where: { userId } })).toBe(
-        PRODUCTS_PER_ACCOUNT,
-      );
+      ).toEqual({ written: 3, refused: ['N-3'], plan, limit });
+      expect(await prisma.product.count({ where: { userId } })).toBe(limit);
       expect(
         await prisma.product.findFirst({ where: { userId, sku: 'KNOWN' } }),
       ).toMatchObject({ name: 'Renamed' });
@@ -256,7 +263,7 @@ describe('the product upsert', () => {
 
       expect(
         await withinLimit(userId, [row('N-1'), row('N-1', { priceCents: 5 })]),
-      ).toEqual({ written: 1, refused: [] });
+      ).toMatchObject({ written: 1, refused: [] });
     });
 
     // Three imports into one store can run at once (D32): each would count
@@ -271,11 +278,54 @@ describe('the product upsert', () => {
         () => withinLimit(userId, [row('N-2')]),
       );
 
-      expect(answer).toEqual({ written: 0, refused: ['N-2'] });
-      expect(await prisma.product.count({ where: { userId } })).toBe(
-        PRODUCTS_PER_ACCOUNT,
-      );
+      expect(answer).toMatchObject({ written: 0, refused: ['N-2'] });
+      expect(await prisma.product.count({ where: { userId } })).toBe(limit);
     });
+
+    // PI's done-when: ten places, twenty new skus each. Without the lock both
+    // would count ten free places and the store would end ten over.
+    it('lets two imports at once near the limit take its last places and no more', async () => {
+      const userId = await nearlyFull(10);
+
+      await Promise.all([
+        withinLimit(userId, newRows('A', 20)),
+        withinLimit(userId, newRows('B', 20)),
+      ]);
+
+      expect(await prisma.product.count({ where: { userId } })).toBe(limit);
+    });
+  });
+
+  // A downgrade disables and never deletes (BILLING_SPEC B5).
+  it('keeps every product of a store over its limit after a downgrade, and takes no new one', async () => {
+    const userId = await store();
+
+    await putOnPlan(prisma, userId, 'PRO');
+    await prisma.product.createMany({
+      data: Array.from({ length: PLAN_LIMITS.FREE.products + 100 }, (_, n) => ({
+        userId,
+        ...row(`HELD-${n}`),
+      })),
+    });
+    await putOnPlan(prisma, userId, 'FREE');
+
+    expect(
+      await prisma.$transaction((tx) =>
+        products.upsertWithinLimit(
+          userId,
+          [row('HELD-0', { name: 'Renamed' }), row('NEW')],
+          tx,
+        ),
+      ),
+    ).toEqual({
+      written: 1,
+      refused: ['NEW'],
+      plan: 'FREE',
+      limit: PLAN_LIMITS.FREE.products,
+    });
+    expect(await prisma.product.count({ where: { userId } })).toBe(
+      PLAN_LIMITS.FREE.products + 100,
+    );
   });
 
   // Two jobs racing on one product: the one that concluded READY wins, and a

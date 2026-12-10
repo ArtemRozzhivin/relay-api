@@ -7,6 +7,7 @@ import type {
   Prisma,
   PrismaClient,
 } from '../../src/generated/prisma/client.js';
+import type { Plan } from '../../src/generated/prisma/enums.js';
 
 /**
  * A Nest testing module, compiled and initialised, with the configuration the
@@ -63,6 +64,26 @@ export const createThrowawayUser = async (
   });
 
   return user.id;
+};
+
+/**
+ * Puts an account on `plan` as the billing sync would, with made-up Stripe ids:
+ * for a test that needs more than Free allows, or a plan to change. Every
+ * account starts on Free (BILLING_SPEC B2).
+ */
+export const putOnPlan = (prisma: PrismaClient, userId: string, plan: Plan) => {
+  const row = {
+    stripeSubscriptionId: `sub_test_${userId}`,
+    status: plan === 'PRO' ? 'active' : 'canceled',
+    plan,
+    syncedAt: new Date(),
+  };
+
+  return prisma.subscription.upsert({
+    where: { userId },
+    create: { userId, ...row },
+    update: row,
+  });
 };
 
 /** Deletes test users; their jobs, products, upload slips and outbox rows go with them. */

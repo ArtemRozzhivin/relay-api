@@ -1094,11 +1094,14 @@ _Consumes: D27, D33._
 
 I.1 and I.2 need no Stripe account, so they come first while the owner sets one up (B11).
 
-- [ ] **I.1 · Plans and their limits** — `Plan`, `Subscription`, `ApiKey.disabledAt`,
+- [x] **I.1 · Plans and their limits** — `Plan`, `Subscription`, `ApiKey.disabledAt`,
   `src/billing/plans.ts`, and `EntitlementsService` as the single answer to "what plan, which
   limits, how much used". Products and API keys read their limit from the plan, inside the
   transaction that acts on it. A plan change **disables** surplus keys and never deletes anything
   (B2, B3, B5)
+  ```
+  _Done 2026-12-09. Every account starts on Free; the tests that import more than 500 ask for Pro._
+  ```
 - [ ] **I.2 · What the model may spend** — `UsageCounter` and `AiSpendDay`. `ai.enrich` takes the
   account's allowance through `SideEffect` with `effectKey = '<jobId>:quota'` (D27), so a retried
   batch cannot count twice, and checks the server's `AI_DAILY_BUDGET_USD` before every request

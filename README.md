@@ -25,8 +25,9 @@ those claims has a test that kills real processes to prove it.
   the worker a key, and otherwise a deterministic fake that needs no key and costs nothing.
 - **Pipelines.** `POST /pipelines` imports a catalog, fans out into enrichment and image batches,
   and sums up what they did once the last one finishes.
-- **Limits per account.** Caps on unfinished jobs, one running pipeline, 5 000 products a store
-  and 20 uploads a day, so one account cannot fill the queues or the bucket for the others.
+- **Limits per account.** Caps on unfinished jobs, one running pipeline, a store's products (500
+  on Free, 5 000 on Pro) and 20 uploads a day, so one account cannot fill the queues or the bucket
+  for the others.
 - **API keys** for a seller's own scripts, with read and write scopes, and the reference at `/docs`.
 - **Live progress.** Status and progress reach the browser over Socket.IO, while `GET /jobs/:id`
   stays the source of truth a client reconciles with after a reconnect.

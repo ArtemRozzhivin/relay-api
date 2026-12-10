@@ -55,7 +55,7 @@ describe('A13 · a large import does not grow with the file', () => {
     worker = harness.startWorker('worker', {
       NODE_OPTIONS: `--import=${resolve('test/support/memory-probe.ts')}`,
     });
-    account = await harness.signUp('a13');
+    account = await harness.signUp('a13', 'PRO');
   });
 
   afterAll(async () => {

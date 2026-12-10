@@ -10,10 +10,12 @@ import { TerminalJobError } from '../../../common/errors/app-error.js';
 import { StorageService } from '../../../storage/storage.service.js';
 import { errorReportKey, uploadPrefix } from '../../../storage/object-keys.js';
 import {
-  PRODUCTS_PER_ACCOUNT,
   ProductsService,
   type ProductRow,
 } from '../../../products/products.service.js';
+import { EntitlementsService } from '../../../billing/entitlements.service.js';
+import { PLAN_NAMES } from '../../../billing/plans.js';
+import type { Plan } from '../../../generated/prisma/enums.js';
 import {
   csvRowSchema,
   describeInvalidRow,
@@ -46,7 +48,8 @@ const REPORT_COLUMNS = ['line', 'reason', ...IMPORT_COLUMNS];
 
 // A valid row the store had no room for (D32): reported like an invalid one,
 // since either way the seller's row is not in the catalog.
-const OVER_LIMIT = `The store already holds the most products it can (${PRODUCTS_PER_ACCOUNT}); this row's sku would be another`;
+const overLimitReason = (plan: Plan, limit: number) =>
+  `The store already holds the most products the ${PLAN_NAMES[plan]} plan allows (${limit}); this row's sku would be another`;
 
 // How many of the file's skus a pipeline's import looks up at once: one query
 // for each, rather than one per product or one for the whole file.
@@ -87,6 +90,7 @@ export class ImportCsvJobHandler extends JobHandler<PayloadOf<'import.csv'>> {
   constructor(
     private readonly storage: StorageService,
     private readonly products: ProductsService,
+    private readonly entitlements: EntitlementsService,
   ) {
     super();
   }
@@ -127,9 +131,13 @@ export class ImportCsvJobHandler extends JobHandler<PayloadOf<'import.csv'>> {
       const after = ({
         written,
         refused,
+        plan,
+        limit,
       }: {
         written: number;
         refused: string[];
+        plan: Plan;
+        limit: number;
       }) => {
         const over = new Set(refused);
         const refusedLines = batch.flatMap(({ sku }, index) =>
@@ -142,7 +150,10 @@ export class ImportCsvJobHandler extends JobHandler<PayloadOf<'import.csv'>> {
           overLimit: overLimit + refusedLines.length,
           invalidSamples: [
             ...invalidSamples,
-            ...refusedLines.map((line) => ({ line, reason: OVER_LIMIT })),
+            ...refusedLines.map((line) => ({
+              line,
+              reason: overLimitReason(plan, limit),
+            })),
           ].slice(0, INVALID_SAMPLES),
         };
       };
@@ -301,7 +312,8 @@ export class ImportCsvJobHandler extends JobHandler<PayloadOf<'import.csv'>> {
   // where an import spends its time.
   //
   // A row refused for the store's limit is found as the import left it: valid,
-  // with no product. Its sku is looked up only when the import refused some.
+  // with no product. Its sku is looked up only when the import refused some,
+  // and the limit it names is the plan's as the report is written.
   private async writeReport(
     context: JobContext,
     key: string,
@@ -309,6 +321,9 @@ export class ImportCsvJobHandler extends JobHandler<PayloadOf<'import.csv'>> {
     refusedSome: boolean,
   ) {
     const { body } = await this.open(key, etag);
+    const { plan, products: limit } = await this.entitlements.limitsOf(
+      context.userId,
+    );
     const reportable = async (held: Held[]) => {
       const skus = held.flatMap(({ sku }) => (sku === undefined ? [] : [sku]));
       const known =
@@ -321,7 +336,9 @@ export class ImportCsvJobHandler extends JobHandler<PayloadOf<'import.csv'>> {
           return [{ ...row, reason }];
         }
 
-        return known.has(sku!) ? [] : [{ ...row, reason: OVER_LIMIT }];
+        return known.has(sku!)
+          ? []
+          : [{ ...row, reason: overLimitReason(plan, limit) }];
       });
     };
 

@@ -152,7 +152,7 @@ sync takes that same lock, so a limit cannot change between the count and the wr
 | Limit | Where | Over it |
 |---|---|---|
 | Products in the store | `upsertWithinLimit`, as today, the limit from the plan | A known sku is still updated; a new one is refused and reported in the import's error file, as today |
-| API keys switched on | `ApiKeysService.create` counts keys neither revoked nor disabled | `409` `TooManyApiKeysError`, naming the plan's limit |
+| API keys switched on | `ApiKeysService.create` counts keys neither revoked nor disabled | `429 TOO_MANY_API_KEYS`, naming the plan and its limit |
 | Products sent to the model | `ai.enrich`, before its first request (B6) | The batch's products are concluded `FAILED`, saying the limit and when it resets |
 
 **A downgrade disables and never deletes.** Products beyond 500 stay, readable and updatable; new

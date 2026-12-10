@@ -1,3 +1,6 @@
+import type { Plan } from '../../generated/prisma/enums.js';
+import { PLAN_NAMES } from '../../billing/plans.js';
+
 export type ErrorKind =
   | 'VALIDATION'
   | 'UNAUTHENTICATED'
@@ -135,6 +138,17 @@ export class ApiKeyScopeMissingError extends AppError {
   }
 }
 
+export class ApiKeyDisabledError extends AppError {
+  readonly kind = 'FORBIDDEN' as const;
+  readonly code = 'API_KEY_DISABLED';
+
+  constructor() {
+    super(
+      "This API key was switched off when the account's plan changed to one that allows fewer keys; upgrading switches it back on",
+    );
+  }
+}
+
 export class ApiKeyNotFoundError extends AppError {
   readonly kind = 'NOT_FOUND' as const;
   readonly code = 'API_KEY_NOT_FOUND';
@@ -245,11 +259,11 @@ export class TooManyApiKeysError extends AppError {
   readonly kind = 'LIMIT_REACHED' as const;
   readonly code = 'TOO_MANY_API_KEYS';
 
-  constructor(max: number) {
+  constructor(max: number, plan: Plan) {
     super(
       max === 1
-        ? 'An account can have one unrevoked API key; revoke it to make another'
-        : `An account can have ${max} unrevoked API keys; revoke one to make another`,
+        ? `The ${PLAN_NAMES[plan]} plan allows one API key; revoke it to make another`
+        : `The ${PLAN_NAMES[plan]} plan allows ${max} API keys; revoke one to make another`,
     );
   }
 }

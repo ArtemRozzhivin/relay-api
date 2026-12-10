@@ -20,7 +20,9 @@ import {
   mintUploadKey,
 } from '../../src/storage/object-keys.js';
 import { ProductsModule } from '../../src/products/products.module.js';
-import { PRODUCTS_PER_ACCOUNT } from '../../src/products/products.service.js';
+import { BillingModule } from '../../src/billing/billing.module.js';
+import { PLAN_LIMITS } from '../../src/billing/plans.js';
+import type { Plan } from '../../src/generated/prisma/enums.js';
 import { ImportCsvJobHandler } from '../../src/jobs/handlers/import-csv/import-csv.handler.js';
 import { JobCancelledError } from '../../src/jobs/engine/job-handler.js';
 import type { Prisma } from '../../src/generated/prisma/client.js';
@@ -31,6 +33,7 @@ import { hashEnrichmentInput } from '../../src/enrichment/enrichment-input.js';
 import {
   createTestModule,
   createThrowawayUser,
+  putOnPlan,
   deleteUsers,
 } from '../support/db.js';
 
@@ -43,10 +46,13 @@ describe('the import.csv handler', () => {
   let handler: ImportCsvJobHandler;
   const users: string[] = [];
 
-  const store = async () => {
+  // On Pro unless a test says otherwise: most files here are larger than
+  // Free's 500 products.
+  const store = async (plan: Plan = 'PRO') => {
     const userId = await createThrowawayUser(prisma, 'import');
 
     users.push(userId);
+    await putOnPlan(prisma, userId, plan);
 
     return userId;
   };
@@ -115,7 +121,7 @@ describe('the import.csv handler', () => {
 
   beforeAll(async () => {
     const moduleRef = await createTestModule({
-      imports: [PrismaModule, StorageModule, ProductsModule],
+      imports: [PrismaModule, StorageModule, ProductsModule, BillingModule],
       providers: [ImportCsvJobHandler],
     });
 
@@ -535,13 +541,13 @@ describe('the import.csv handler', () => {
   // D32: the store's images never expire, so the store itself is bounded.
   describe("past the store's limit", () => {
     const OVER =
-      "The store already holds the most products it can (5000); this row's sku would be another";
+      "The store already holds the most products the Pro plan allows (5000); this row's sku would be another";
 
     it('updates what the store has, imports new rows while there is room, and reports the rest by line', async () => {
       const userId = await store();
 
       await prisma.product.createMany({
-        data: Array.from({ length: PRODUCTS_PER_ACCOUNT - 2 }, (_, n) => ({
+        data: Array.from({ length: PLAN_LIMITS.PRO.products - 2 }, (_, n) => ({
           userId,
           sku: n === 0 ? 'KNOWN' : `HELD-${n}`,
           name: 'Held',
@@ -591,6 +597,41 @@ describe('the import.csv handler', () => {
       ]);
     });
 
+    it("holds a Free store to Free's limit, naming the plan", async () => {
+      const userId = await store('FREE');
+
+      await prisma.product.createMany({
+        data: Array.from({ length: PLAN_LIMITS.FREE.products - 1 }, (_, n) => ({
+          userId,
+          sku: `HELD-${n}`,
+          name: 'Held',
+          priceCents: 100,
+          currency: 'EUR',
+        })),
+      });
+
+      const key = await upload(
+        userId,
+        ['sku,name,price,currency', 'N-1,One,1,EUR', 'N-2,Two,1,EUR'].join(
+          '\n',
+        ),
+      );
+
+      expect(await run(userId, key).result).toMatchObject({
+        imported: 1,
+        invalidSamples: [
+          {
+            line: 3,
+            reason:
+              "The store already holds the most products the Free plan allows (500); this row's sku would be another",
+          },
+        ],
+      });
+      expect(await prisma.product.count({ where: { userId } })).toBe(
+        PLAN_LIMITS.FREE.products,
+      );
+    });
+
     it('carries the count of refused rows across a resume', async () => {
       const userId = await store();
 
@@ -598,7 +639,7 @@ describe('the import.csv handler', () => {
       // resumed attempt refuses nothing, so only what the first attempt
       // recorded can tell the report to look for refused rows.
       await prisma.product.createMany({
-        data: Array.from({ length: PRODUCTS_PER_ACCOUNT - 1 }, (_, n) => ({
+        data: Array.from({ length: PLAN_LIMITS.PRO.products - 1 }, (_, n) => ({
           userId,
           sku: n < 500 ? `SKU-${500 + n}` : `HELD-${n}`,
           name: 'Held',

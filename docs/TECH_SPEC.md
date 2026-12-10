@@ -1026,6 +1026,7 @@ be guessed, and a key is checked on every request, where a slow hash would cost 
 **Using it.** `Authorization: Bearer relay_…`, the header a login token uses — and which request
 logs already redact; the line that closes a request names the key by its id (§12.1).
 `ApiKeyGuard`, beside `JwtAuthGuard`, lets it in: `401` for a key no unrevoked key hashes to,
+`403 API_KEY_DISABLED` for one the account's plan switched off (below),
 `403 API_KEY_NOT_ALLOWED` on a route for a person, `403 API_KEY_SCOPE_MISSING` for a method its
 scopes do not cover. A key acts as its owner: the same ownership checks, the same rate limits and
 caps, counted per account (D32). `read` lets it make the `GET` requests of jobs, pipelines and
@@ -1041,9 +1042,13 @@ instance, with no restart. The lookup is one indexed read.
 through rather than as part of it: a key in a tight loop must not turn every request into a
 write, and a failed write is logged, never a failed request.
 
-An account holds **one** unrevoked key (`429 TOO_MANY_API_KEYS`): a seller connects one system,
-and there is one key to account for. Rotating it means revoking the old key before making the new
-one, so the seller's script is without a key for the moment in between.
+An account holds as many switched-on keys as its plan allows (`429 TOO_MANY_API_KEYS`):
+**one on Free**, five on Pro ([BILLING_SPEC](BILLING_SPEC.md) B2). On Free a seller connects one
+system, and there is one key to account for. Rotating it means revoking the old key before making
+the new one, so the seller's script is without a key for the moment in between. A downgrade
+revokes nothing: it switches off all but the oldest keys up to the new limit (`disabledAt`), and
+an upgrade switches them back on (B5). A switched-off key counts against no limit, and can still
+be revoked.
 
 **The operator's control**, for the `ADMIN` role only. `GET /admin/api-keys` lists every
 account's keys with their owner and `lastUsedAt`, so a revoke is not made blind.
@@ -2334,7 +2339,7 @@ Limits are per route: a caller refused on one still reaches the others.
 | `POST /jobs/retry` | account | 10 a minute | Each call re-drives up to 1000 dead letters |
 | `POST /uploads` | account | 10 a minute | Each slip lets its holder store up to 50 MB |
 | `POST /pipelines` | account | 60 a minute | As a submit: one more is one more import, and the import's cap and one running pipeline bound the work |
-| `POST /api-keys` | account | 10 an hour | An account holds one unrevoked key; this bounds how often it can be replaced |
+| `POST /api-keys` | account | 10 an hour | An account holds one switched-on key on Free, five on Pro; this bounds how often they can be replaced |
 | `POST /admin/api-keys/revoke` | account | 10 a minute | One call can revoke every key there is |
 
 - **Over the limit: `429 TOO_MANY_REQUESTS`, with `Retry-After` in seconds** — exposed through
@@ -3253,7 +3258,9 @@ batches, so the longest such wait is about twelve minutes.
 **Extended 2026-11-25** (review fixes, R.3). `products/` never expires, and nothing bounded what
 one account put there: no limit on products, and sizes bounded by width only, so a tall source
 made 13 MB of them. Now 5 000 products a store, and each size fitted inside a square, about
-1.2 MB a product at worst: a full store holds about 6 GB, some $0.15 a month. A replaced URL's
+1.2 MB a product at worst: a full store holds about 6 GB, some $0.15 a month. Since PI (I.1) the
+limit is the plan's: 500 on Free, and on Pro this 5 000, which no plan exceeds
+([BILLING_SPEC](BILLING_SPEC.md) B2). A replaced URL's
 folder still goes a day after it falls idle (8.8).
 
 **Extended 2026-11-25** (review fixes, R.4). A slip is not spent by its first upload: until it
@@ -3363,6 +3370,7 @@ A spec line that survives contact with code should be **edited, not defended**.
 | 2026-10-28 | §9.2 — `job.updated` carries `progress`, and progress emits are throttled to one per job per 500 ms with the last one always sent. The window governs the database write too: one clock, one staleness window, and it also bounds the write amplification a client could ask for with `steps: 100`. A12b registered for both halves. |
 | 2026-10-28 | §5, §6.2, §9.2, D22 — `CANCELLED` and `cancelRequested` added, with `POST /jobs/:id/cancel`. The API may finish only a `QUEUED` job; a `RUNNING` one is finished by the worker when its handler stops at a boundary. The worker checks the flag before claiming, so a cancel never strands a job and a retry never re-runs a cancelled handler. A cancel of a job that already succeeded or was dead-lettered is `409 JOB_ALREADY_FINISHED`; only an already-cancelled job answers `202`. §4.3's `progress` row corrected to `<=`. |
 | 2026-10-28 | §6.2, §14, D11 — **decided**: `POST /jobs/retry` re-drives dead letters by type, error code and dead-letter window, one bounded batch per call, writing outbox rows in the same transaction so the relay publishes them. A5c registered. The dead-letter error codes are one list the worker's writes are checked against at compile time. |
+| 2026-12-09 | §6.3f, D32 — plans and their limits (PI, I.1). `Subscription` holds an account's plan, Free when there is none. The store's product limit and the API key limit are the plan's, read inside the transaction that acts on them, under the account's lock: 500 products and one key on Free, 5 000 and five on Pro. A downgrade deletes nothing. A store over its limit keeps its products and takes no new sku, and keys past the limit are switched off (`ApiKey.disabledAt`, `403 API_KEY_DISABLED`), oldest kept, and back on after an upgrade. |
 | 2026-12-09 | D27, D32, D33 — PI's spec written as [`BILLING_SPEC.md`](BILLING_SPEC.md). Free and Pro ($19 a month), Stripe in test mode. Free: 100 products sent to the model a month, 500 in the store, 1 API key. Pro: 5 000, 5 000 and 5. Pro's store stays at D32's 5 000, since test mode gives Pro to anyone. The plan is written only from a fetch from Stripe, by a sync on Relay's own `billing` queue under the account's lock. The AI allowance is taken through `SideEffect` as `'<jobId>:quota'`, and a server-wide `AI_DAILY_BUDGET_USD`, required with `LLM_PROVIDER=claude`, is checked before every request. |
 | 2026-12-09 | §2, §11 — `MOCK` and `CHARGE` are the tests' alone. `TEST_JOB_TYPES`, off by default, decides whether `POST /jobs` takes them; every test tier and the load box switch it on. Off, a submit naming one is a `400`, and neither is in `/docs`, the `type` filters or the metrics. The worker keeps their handlers, so a job made while it was on still runs. The API loads `.env` before any module, as the worker does, since the switch is read as the submit's schema loads. |
 | 2026-12-09 | D33 — 11.9 decided: the deployed worker stays on the fake model, and the server gets no key until PI limits each account's spend. M11 done, with 11.6 left out by decision (one API instance). PH done as the README: a diagram, the measured figures, and how to run A3 by its file's name. The compose file starting every service and the demo script were dropped by the owner. |

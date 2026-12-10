@@ -28,6 +28,7 @@ model User {
   apiKeys       ApiKey[]
   products      Product[]
   uploadSlips   UploadSlip[]
+  subscription  Subscription?
 }
 
 model RefreshToken {
@@ -177,10 +178,37 @@ model ApiKey {
   /// To the minute: written at most once a minute per key.
   lastUsedAt DateTime?     @db.Timestamptz(3)
   revokedAt  DateTime?     @db.Timestamptz(3)
+  /// Switched off because the account's plan allows fewer keys (BILLING_SPEC B5). Unlike
+  /// `revokedAt`, set and cleared by plan changes alone, never by the owner.
+  disabledAt DateTime?     @db.Timestamptz(3)
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, createdAt])
+}
+
+enum Plan {
+  FREE
+  PRO
+}
+
+/// The account's subscription as Stripe last showed it (BILLING_SPEC B3). Written only from a
+/// fetch from Stripe, never from an event's payload. An account with no row is on Free.
+model Subscription {
+  userId               String    @id @db.Uuid
+  stripeSubscriptionId String    @unique
+  /// Stripe's, as text: Stripe adds statuses, and one this code does not know is not Pro.
+  status               String
+  /// Worked out from the status and the price when the row is written, so the worker reads the
+  /// plan without knowing Stripe's price ids.
+  plan                 Plan
+  /// The end of the period paid for, from the subscription's item: since API version
+  /// 2025-03-31 the subscription itself has none.
+  currentPeriodEnd     DateTime? @db.Timestamptz(3)
+  cancelAtPeriodEnd    Boolean   @default(false)
+  syncedAt             DateTime  @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 
 model Outbox {

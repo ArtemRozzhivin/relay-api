@@ -13,6 +13,7 @@ import { AiEnrichJobHandler } from './handlers/ai-enrich/ai-enrich.handler.js';
 import { PipelineFinalizeJobHandler } from './handlers/pipeline-finalize/pipeline-finalize.handler.js';
 import { StorageModule } from '../storage/storage.module.js';
 import { ProductsModule } from '../products/products.module.js';
+import { BillingModule } from '../billing/billing.module.js';
 import { OutboundModule } from '../outbound/outbound.module.js';
 import { EnrichmentModule } from '../enrichment/enrichment.module.js';
 import type { JobType } from './jobs.schema.js';
@@ -41,6 +42,7 @@ const handlerProviders = Object.values(HANDLERS);
     RedisModule,
     StorageModule,
     ProductsModule,
+    BillingModule,
     OutboundModule,
     EnrichmentModule,
   ],

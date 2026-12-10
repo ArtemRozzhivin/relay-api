@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiKeysService } from './api-keys.service.js';
 import type { PrismaService } from '../prisma/prisma.service.js';
 import type { ApiEnv } from '../config/env.schema.js';
+import type { EntitlementsService } from '../billing/entitlements.service.js';
 
 const MINUTE = 60_000;
 
@@ -12,6 +13,7 @@ const keyUsed = (ago: number | null) => ({
   id: 'a-key',
   scopes: ['read'],
   revokedAt: null,
+  disabledAt: null,
   lastUsedAt: ago === null ? null : new Date(Date.now() - ago),
   user: { id: 'a-user', email: 'a@example.com', role: 'USER' },
 });
@@ -27,7 +29,10 @@ const serviceFor = (
     get: () => true,
   } as unknown as ConfigService<ApiEnv, true>;
 
-  return { service: new ApiKeysService(prisma, config), updateMany };
+  return {
+    service: new ApiKeysService(prisma, config, {} as EntitlementsService),
+    updateMany,
+  };
 };
 
 // When a key's use is written down: once a minute at most, and never at the
