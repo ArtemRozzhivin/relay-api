@@ -4,7 +4,7 @@ import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Test, type TestingModuleBuilder } from '@nestjs/testing';
 import request from 'supertest';
 import { AppModule } from '../../src/app.module.js';
-import { configureApp } from '../../src/configure-app.js';
+import { APP_OPTIONS, configureApp } from '../../src/configure-app.js';
 
 const PASSWORD = 'password123';
 
@@ -27,9 +27,8 @@ export const startApp = async (
   const moduleRef = await override(
     Test.createTestingModule({ imports: [AppModule] }),
   ).compile();
-  const app = moduleRef.createNestApplication<NestExpressApplication>({
-    bodyParser: false,
-  });
+  const app =
+    moduleRef.createNestApplication<NestExpressApplication>(APP_OPTIONS);
 
   configureApp(app);
   await app.listen(0);

@@ -167,6 +167,7 @@ describe('apiEnvSchema', () => {
       STRIPE_SECRET_KEY: 'sk_test_x',
       STRIPE_PRICE_PRO: 'price_x',
       BILLING_RETURN_URL: 'https://dash.example/billing',
+      STRIPE_WEBHOOK_SECRET: 'whsec_x',
     };
 
     it('is off without a key, a blank one included', () => {
@@ -183,7 +184,7 @@ describe('apiEnvSchema', () => {
       );
     });
 
-    it('refuses a key without the price or the return URL, naming each', () => {
+    it('refuses a key without the price, the return URL or the webhook secret, naming each', () => {
       const result = apiEnvSchema.safeParse({
         ...valid,
         STRIPE_SECRET_KEY: 'sk_test_x',
@@ -196,6 +197,10 @@ describe('apiEnvSchema', () => {
         },
         {
           path: ['BILLING_RETURN_URL'],
+          message: 'required when STRIPE_SECRET_KEY is set',
+        },
+        {
+          path: ['STRIPE_WEBHOOK_SECRET'],
           message: 'required when STRIPE_SECRET_KEY is set',
         },
       ]);

@@ -1115,9 +1115,13 @@ I.1 and I.2 need no Stripe account, so they come first while the owner sets one 
   _Done 2026-12-11. Found on the way: a blank setting read back as '' (now validated values only),
   and login and register answering every new column of User (now named field by field)._
   ```
-- [ ] **I.4 · The webhook and the sync** — signature over the **raw** body, `StripeEvent` dedupe by
+- [x] **I.4 · The webhook and the sync** — signature over the **raw** body, `StripeEvent` dedupe by
   `eventId`, the `billing` queue, and the account's row rebuilt by **fetching from Stripe**, never
   from an event's payload or the order events came in (B4.3, B4.4)
+  ```
+  _Done 2026-12-11. A sync that fails every attempt is not redelivered by Stripe, which had its 200:
+  the owner resends it from Stripe's dashboard, or the customer's next event syncs the account._
+  ```
 - [ ] **I.5 · Live in test mode** — the B9 run by hand with the Stripe CLI, then the server's
   webhook endpoint and env (B11)
 - [ ] **I.6 · The real model on the server** — D33's condition met: the Console limit set,

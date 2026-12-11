@@ -323,3 +323,19 @@ model AiSpendDay {
   /// Millionths of a dollar, so a day of requests adds up exactly. **DB** `CHECK`
   costMicros BigInt   @default(0)
 }
+
+/// A Stripe event that can change a plan, stored once however often Stripe delivers it
+/// (BILLING_SPEC B4.3, D23). Not a `Job`: it has no owner until the sync reads it. Its id is the
+/// `billing` queue entry's, so a second delivery while the first waits queues nothing.
+model StripeEvent {
+  id          String    @id @default(uuid()) @db.Uuid
+  /// Stripe's, `evt_…`.
+  eventId     String    @unique
+  type        String
+  /// Who the event is about, `cus_…`: the sync finds the account by it, and reads nothing else of
+  /// the event.
+  customerId  String
+  receivedAt  DateTime  @default(now()) @db.Timestamptz(3)
+  /// Set in the transaction that syncs the account; null while a sync is still owed.
+  processedAt DateTime? @db.Timestamptz(3)
+}

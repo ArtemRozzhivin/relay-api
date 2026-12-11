@@ -130,8 +130,10 @@ account's row match Stripe now**, whatever the event said.
    (`status: 'all'`). Take the newest that would make Pro, or else the newest of any status. Write
    `Subscription`, and apply the plan change (B5). Mark the event processed.
 3. If Stripe cannot be reached, the job is retried (5 attempts, exponential backoff from 2 s). One
-   that fails every attempt is logged and removed, so Stripe's next delivery of that event can
-   queue it again.
+   that fails every attempt is logged and removed, and its event stays unprocessed. Stripe had its
+   `200` when the event was queued, so it will not deliver it again by itself: the owner resends
+   it from Stripe's dashboard, which queues it again, or the customer's next event syncs the
+   account anyway, since every sync fetches everything.
 
 **Why this converges.** No step reads the event's payload for state, so the order events arrive in
 is irrelevant. A `deleted` that arrives after an `updated` makes the same fetch, and the fetch sees

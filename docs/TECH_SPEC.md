@@ -510,6 +510,7 @@ is echoed in the `X-Request-Id` response header and is the same value stored on
 | `GET` | `/billing` | session | `200` | The account's `plan`, `billingEnabled`, its `subscription` as last synced (or `null`), its `limits` and its `usage` this month ([BILLING_SPEC](BILLING_SPEC.md) B7). Answers with billing off too |
 | `POST` | `/billing/checkout` | session | `200` / `409` / `503` | `{ url }`: a Stripe Checkout page for Pro. Makes the account's Stripe customer the first time, under its lock. Grants nothing: only the webhook's sync does (B4). `409 ALREADY_SUBSCRIBED` on Pro; `503 BILLING_DISABLED` without Stripe |
 | `POST` | `/billing/portal` | session | `200` / `409` / `503` | `{ url }`: a Stripe Customer Portal page. `409 NO_SUBSCRIPTION` for an account that never opened checkout |
+| `POST` | `/billing/webhook` | Stripe's signature | `200` / `400` / `503` | Stripe's events, verified over the raw body; outside `/docs` and the rate limits. Stores an event that can change a plan once, queues its sync on `relay-billing`, and answers `{ outcome }` (`queued`, `already-processed`, `ignored`). `400 WEBHOOK_SIGNATURE_INVALID` for a missing, wrong or stale signature, storing nothing ([BILLING_SPEC](BILLING_SPEC.md) B4.3) |
 | `POST` | `/uploads` | access | `200` / `429` | A signed upload slip for one CSV, sent straight to S3 — the API never sees the file. `429 TOO_MANY_UPLOADS` past 20 in 24 hours (D32). See §6.3a |
 | `GET` | `/docs` | — | `200` | The API reference, Swagger UI. `/docs/openapi.json` is the OpenAPI document. See §6.5 |
 | `GET` | `/health` | — | `200` | Liveness — process is up. No dependency checks |
@@ -1461,6 +1462,11 @@ and the row records it, so a delivery goes where its row says whatever a later d
 type to. A row naming a queue the running deploy does not know stays unpublished, holding nothing
 else back.
 
+A third, `relay-billing`, carries no `Job`: each entry is a stored Stripe event whose account the
+worker syncs ([BILLING_SPEC](BILLING_SPEC.md) B4.3, B4.4). The webhook queues it directly, not
+through the outbox: it answers Stripe only once the entry is queued, so a failure before that is
+a non-2xx Stripe delivers again, and Stripe's retries do the outbox's work.
+
 > **Corrected 2026-10-16:** originally specified as `relay:jobs`. BullMQ v6 rejects a queue name
 > containing `:`, which it reserves as its Redis key separator (`Error: Queue name cannot
 > contain :`). Namespacing belongs in the `prefix` option, not the name.
@@ -1766,6 +1772,10 @@ AppModule  (bootstrap: NestFactory.create)
 ├── UploadsModule           → UploadsController, UploadsService (signs upload slips)
 ├── ProductsModule          → ProductsController, ProductsService
 ├── ApiKeysModule           → ApiKeysController, ApiKeysService (§6.3f)
+├── BillingApiModule        → BillingController, BillingService, BillingWebhookController,
+│                             BillingWebhookService (BILLING_SPEC B4, B7)
+│    ├── imports BillingModule
+│    └── imports BullModule.registerQueue relay-billing               // PRODUCER ONLY
 └── providers               DatabasePoolMetrics (§12.3);
                             APP_GUARD: JwtAuthGuard, ApiKeyGuard, RateLimitGuard, RolesGuard —
                             in that order, which is the order they run (§10.2); APP_PIPE,
@@ -1776,9 +1786,12 @@ WorkerModule  (bootstrap: NestFactory.createApplicationContext)
 ├── MetricsModule.forRoot('worker'), JobMetrics, DatabasePoolMetrics
 │                           (served on METRICS_PORT when set, §12.3)
 ├── JobCoreModule
-├── BullModule.registerQueue relay-jobs, relay-ai                    // CONSUMER
+├── BullModule.registerQueue relay-jobs, relay-ai, relay-billing     // CONSUMER
 ├── JobsProcessor           (WorkerHost, relay-jobs)
 ├── AiJobsProcessor         (WorkerHost, relay-ai: a limiter and low concurrency, §8.4)
+├── BillingProcessor, BillingSyncService
+│                           (relay-billing: syncs the account a Stripe event names,
+│                            BILLING_SPEC B4.4)
 ├── JobQueues               (both queues by name, for whatever reads an entry: §8.1)
 ├── StrandedJobSweeper      (finishes jobs the queue stopped delivering, §7.6)
 └── ImageFolderSweeper      (deletes image folders no product uses, §6.3c)
@@ -1794,7 +1807,8 @@ JobCoreModule  (imported by BOTH roots: the domain, with no queue and no transpo
 
 Leaf modules both roots reach: StorageModule (StorageService, the one S3 client), OutboundModule
 (GuardedDownloader, §7.9), EnrichmentModule (`LLM_PROVIDER` → `FakeLlmProvider` or
-`ClaudeLlmProvider`, as the setting of the same name says, §6.3d).
+`ClaudeLlmProvider`, as the setting of the same name says, §6.3d), BillingModule (the plans'
+limits, the AI allowance, and `STRIPE_GATEWAY`: null while billing is off, BILLING_SPEC B9).
 ```
 
 `ProductsModule` reaches the worker through `JobCoreModule` with its controller; in an application
@@ -1926,6 +1940,7 @@ that fed only `ConfigService` would leave those four on their defaults.
 | `STRIPE_SECRET_KEY` | str? | ✓ | ✓ | Unset or blank turns billing off. A test-mode key on the live server ([BILLING_SPEC](BILLING_SPEC.md) B1, B8) |
 | `STRIPE_PRICE_PRO` | str? | ✓ | ✓ | Required with the key: the Pro price's id. Not secret |
 | `BILLING_RETURN_URL` | url? | ✓ | — | Required with the key: the dashboard page Checkout and the Portal return to, with `?checkout=success`, `?checkout=cancelled` or `?portal=closed` |
+| `STRIPE_WEBHOOK_SECRET` | str? | ✓ | — | Required with the key: the webhook endpoint's signing secret, `whsec_…` (BILLING_SPEC B4.3) |
 | `ARGONID_TIME_COST` / `ARGONID_MEMORY_COST` | int | ✓ | — | Defaults `2` and `19456` (KiB): OWASP's minimum for Argon2id. Every registration and login pays it, so raise them as far as the host's latency allows, never lower |
 | `AWS_REGION` | str | ✓ | ✓ | The bucket's region (D29) |
 | `S3_BUCKET` | str | ✓ | ✓ | The dev bucket locally and in CI, the prod bucket when deployed |
@@ -3386,6 +3401,7 @@ A spec line that survives contact with code should be **edited, not defended**.
 | 2026-10-28 | §9.2 — `job.updated` carries `progress`, and progress emits are throttled to one per job per 500 ms with the last one always sent. The window governs the database write too: one clock, one staleness window, and it also bounds the write amplification a client could ask for with `steps: 100`. A12b registered for both halves. |
 | 2026-10-28 | §5, §6.2, §9.2, D22 — `CANCELLED` and `cancelRequested` added, with `POST /jobs/:id/cancel`. The API may finish only a `QUEUED` job; a `RUNNING` one is finished by the worker when its handler stops at a boundary. The worker checks the flag before claiming, so a cancel never strands a job and a retry never re-runs a cancelled handler. A cancel of a job that already succeeded or was dead-lettered is `409 JOB_ALREADY_FINISHED`; only an already-cancelled job answers `202`. §4.3's `progress` row corrected to `<=`. |
 | 2026-10-28 | §6.2, §14, D11 — **decided**: `POST /jobs/retry` re-drives dead letters by type, error code and dead-letter window, one bounded batch per call, writing outbox rows in the same transaction so the relay publishes them. A5c registered. The dead-letter error codes are one list the worker's writes are checked against at compile time. |
+| 2026-12-11 | §6.2, §8.1, §10, §11 — Stripe's webhook and the sync (PI, I.4). `POST /billing/webhook` verifies the raw body (`rawBody: true` in `APP_OPTIONS`, which `main.ts` and the tests share), stores a plan-changing event once in `StripeEvent`, and queues it on `relay-billing` with the row's id as the entry's. The worker's `BillingProcessor` lists the customer's subscriptions from Stripe under the account's lock, writes `Subscription`, applies the plan to API keys, and marks the event processed: nothing of the event is read but its customer, so order and repeats do not matter. `STRIPE_WEBHOOK_SECRET` required with the key. |
 | 2026-12-11 | §6.2, §11 — billing's routes (PI, I.3): `GET /billing`, `POST /billing/checkout` and `POST /billing/portal`, a login's only, Stripe behind a gateway the tests replace. `User.stripeCustomerId`, made under the account's lock. `STRIPE_SECRET_KEY` turns billing on, with `STRIPE_PRICE_PRO` and `BILLING_RETURN_URL` then required. Configuration is read from the validated values only (`skipProcessEnv`): a setting the schema read as unset, a blank one, had come back as its raw `''`, so a blank `AI_DAILY_BUDGET_USD` would have refused every batch. Register and login name the user's fields one by one, so a new column such as the Stripe customer is never answered by accident. |
 | 2026-12-10 | §6.3d, §11, D27, D33 — what the model may spend (PI, I.2). `ai.enrich` takes a batch's products from the account's monthly allowance before asking, whole or not at all, through `SideEffect` `<jobId>:quota` and `UsageCounter`, under the account's lock. Each request's cost is added to `AiSpendDay`, and `AI_DAILY_BUDGET_USD`, required with `LLM_PROVIDER=claude`, is checked before every request. A refused batch's products fail with the reason. |
 | 2026-12-09 | §6.3f, D32 — plans and their limits (PI, I.1). `Subscription` holds an account's plan, Free when there is none. The store's product limit and the API key limit are the plan's, read inside the transaction that acts on them, under the account's lock: 500 products and one key on Free, 5 000 and five on Pro. A downgrade deletes nothing. A store over its limit keeps its products and takes no new sku, and keys past the limit are switched off (`ApiKey.disabledAt`, `403 API_KEY_DISABLED`), oldest kept, and back on after an upgrade. |

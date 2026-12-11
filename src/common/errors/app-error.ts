@@ -290,6 +290,18 @@ export class BillingDisabledError extends AppError {
   }
 }
 
+// 400: what admits a webhook is Stripe's signature over its bytes (BILLING_SPEC
+// B4.3). Missing, wrong, or older than five minutes — a replay — are one
+// answer: which of them is for the server's log, not the caller.
+export class WebhookSignatureInvalidError extends AppError {
+  readonly kind = 'VALIDATION' as const;
+  readonly code = 'WEBHOOK_SIGNATURE_INVALID';
+
+  constructor() {
+    super("The request's Stripe-Signature does not match its body");
+  }
+}
+
 export class AlreadySubscribedError extends AppError {
   readonly kind = 'CONFLICT' as const;
   readonly code = 'ALREADY_SUBSCRIBED';

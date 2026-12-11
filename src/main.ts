@@ -6,14 +6,14 @@ import { ConfigService } from '@nestjs/config';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { Logger } from 'nestjs-pino';
 import { AppModule } from './app.module.js';
-import { configureApp } from './configure-app.js';
+import { APP_OPTIONS, configureApp } from './configure-app.js';
 import { MetricsServer } from './metrics/metrics.server.js';
 import type { ApiEnv } from './config/env.schema.js';
 
 async function bootstrap() {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, {
+    ...APP_OPTIONS,
     bufferLogs: true,
-    bodyParser: false,
   });
 
   app.useLogger(app.get(Logger));

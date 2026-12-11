@@ -30,8 +30,9 @@ those claims has a test that kills real processes to prove it.
   for the others.
 - **API keys** for a seller's own scripts, with read and write scopes, and the reference at `/docs`.
 - **Plans.** Free and Pro, sold through Stripe in test mode: Checkout to subscribe, the Customer
-  Portal to cancel ([BILLING_SPEC](docs/BILLING_SPEC.md)). Billing is off until `STRIPE_SECRET_KEY` is
-  set, and every account is then on Free.
+  Portal to cancel ([BILLING_SPEC](docs/BILLING_SPEC.md)). Only Stripe's signed webhook changes a
+  plan: the worker then reads the subscription back from Stripe, so events repeated or out of order
+  change nothing. Billing is off until `STRIPE_SECRET_KEY` is set, and every account is then on Free.
 - **Live progress.** Status and progress reach the browser over Socket.IO, while `GET /jobs/:id`
   stays the source of truth a client reconciles with after a reconnect.
 

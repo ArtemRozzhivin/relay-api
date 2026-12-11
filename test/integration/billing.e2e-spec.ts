@@ -9,9 +9,12 @@ import { monthOf } from '../../src/billing/periods.js';
 import { PLAN_LIMITS } from '../../src/billing/plans.js';
 import { registerAndLogin, startApp } from '../support/http.js';
 import { deleteUsers, putOnPlan } from '../support/db.js';
-import { FakeStripe } from '../support/fake-stripe.js';
-
-const RETURN_URL = 'http://localhost:3001/settings/billing';
+import {
+  FakeStripe,
+  PRO_PRICE,
+  RETURN_URL,
+  startAppWithStripe,
+} from '../support/fake-stripe.js';
 
 // The owner's side of billing over HTTP (BILLING_SPEC B4.1, B4.2, B7), with a
 // fake standing in for Stripe: what an account is on and has used, and the
@@ -53,26 +56,8 @@ describe('billing over HTTP', () => {
     ).stripeCustomerId;
 
   beforeAll(async () => {
-    // A key only so the configuration reads billing as on; the fake answers
-    // in Stripe's place.
-    vi.stubEnv('STRIPE_SECRET_KEY', 'sk_test_not_a_real_key');
-    vi.stubEnv('STRIPE_PRICE_PRO', 'price_test_pro');
-    vi.stubEnv('BILLING_RETURN_URL', RETURN_URL);
-    // The configuration is read once, as the app's module is first imported,
-    // so the app here is loaded afresh, after the settings above.
-    vi.resetModules();
-
-    const fresh = {
-      ...(await import('../support/http.js')),
-      ...(await import('../../src/billing/stripe.gateway.js')),
-      ...(await import('../../src/prisma/prisma.service.js')),
-    };
-
     stripe = new FakeStripe();
-    ({ app, server } = await fresh.startApp((builder) =>
-      builder.overrideProvider(fresh.STRIPE_GATEWAY).useValue(stripe),
-    ));
-    prisma = app.get(fresh.PrismaService);
+    ({ app, server, prisma } = await startAppWithStripe(stripe));
   });
 
   afterAll(async () => {
@@ -171,7 +156,7 @@ describe('billing over HTTP', () => {
       ]);
       expect(stripe.checkouts.at(-1)).toEqual({
         customerId,
-        priceId: 'price_test_pro',
+        priceId: PRO_PRICE,
         userId,
         successUrl: `${RETURN_URL}?checkout=success`,
         cancelUrl: `${RETURN_URL}?checkout=cancelled`,
@@ -297,7 +282,7 @@ describe('billing on a server without Stripe', () => {
     await app.close();
   });
 
-  it('shows the plan, says billing is off, and answers 503 for checkout and the portal', async () => {
+  it('shows the plan, says billing is off, and answers 503 for checkout, the portal and the webhook', async () => {
     const { token, userId } = await registerAndLogin(server, 'billing-off');
 
     users.push(userId);
@@ -310,7 +295,11 @@ describe('billing on a server without Stripe', () => {
 
     expect(body.data).toMatchObject({ plan: 'FREE', billingEnabled: false });
 
-    for (const path of ['/billing/checkout', '/billing/portal']) {
+    for (const path of [
+      '/billing/checkout',
+      '/billing/portal',
+      '/billing/webhook',
+    ]) {
       const { body: refused } = await request(server)
         .post(path)
         .set(auth)

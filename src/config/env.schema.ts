@@ -168,9 +168,16 @@ export const apiEnvSchema = sharedEnvSchema
       (url) => (typeof url === 'string' && url.trim() === '' ? undefined : url),
       z.url().optional(),
     ),
+    // The webhook endpoint's signing secret, whsec_…: what admits an event
+    // (BILLING_SPEC B4.3).
+    STRIPE_WEBHOOK_SECRET: optionalText(),
   })
   .superRefine((env, ctx) =>
-    billingComplete(env, ctx, ['STRIPE_PRICE_PRO', 'BILLING_RETURN_URL']),
+    billingComplete(env, ctx, [
+      'STRIPE_PRICE_PRO',
+      'BILLING_RETURN_URL',
+      'STRIPE_WEBHOOK_SECRET',
+    ]),
   );
 
 export const workerEnvSchema = sharedEnvSchema

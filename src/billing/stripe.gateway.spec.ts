@@ -133,4 +133,70 @@ describe('the Stripe gateway', () => {
       return_url: 'https://dash.example/billing?portal=closed',
     });
   });
+
+  it("lists every subscription of the customer's, ended ones too, as the sync reads them", async () => {
+    const at = (iso: string) => Date.parse(iso) / 1000;
+    const item = (price: string, end: string) => ({
+      price: { id: price },
+      current_period_end: at(end),
+    });
+    const { sent, gateway } = recording({
+      object: 'list',
+      has_more: false,
+      url: '/v1/subscriptions',
+      data: [
+        {
+          id: 'sub_1',
+          status: 'past_due',
+          created: at('2026-11-01T10:00:00Z'),
+          cancel_at_period_end: false,
+          cancel_at: null,
+          items: {
+            data: [
+              item('price_pro', '2027-01-01T10:00:00Z'),
+              item('price_extra', '2027-01-03T10:00:00Z'),
+            ],
+          },
+        },
+        {
+          id: 'sub_2',
+          status: 'active',
+          created: at('2026-12-01T10:00:00Z'),
+          cancel_at_period_end: false,
+          // How the Portal may record a cancellation: a date, not the flag.
+          cancel_at: at('2027-01-01T10:00:00Z'),
+          items: { data: [] },
+        },
+      ],
+    });
+
+    expect(await gateway.listSubscriptions('cus_1')).toEqual([
+      {
+        id: 'sub_1',
+        status: 'past_due',
+        priceIds: ['price_pro', 'price_extra'],
+        createdAt: new Date('2026-11-01T10:00:00Z'),
+        currentPeriodEnd: new Date('2027-01-03T10:00:00Z'),
+        cancelAtPeriodEnd: false,
+      },
+      {
+        id: 'sub_2',
+        status: 'active',
+        priceIds: [],
+        createdAt: new Date('2026-12-01T10:00:00Z'),
+        currentPeriodEnd: null,
+        cancelAtPeriodEnd: true,
+      },
+    ]);
+
+    const [path, query] = sent[0]!.path.split('?');
+
+    expect(sent[0]!.method).toBe('GET');
+    expect(path).toBe('/v1/subscriptions');
+    expect(Object.fromEntries(new URLSearchParams(query))).toEqual({
+      customer: 'cus_1',
+      status: 'all',
+      limit: '100',
+    });
+  });
 });
