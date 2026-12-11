@@ -27,6 +27,14 @@ const isProxy = (entry: string) => {
   return bits === undefined || (/^\d+$/.test(bits) && Number(bits) <= widest);
 };
 
+// A setting `.env.example` leaves blank: blank reads as unset.
+const optionalText = () =>
+  z
+    .string()
+    .trim()
+    .optional()
+    .transform((value) => value || undefined);
+
 // Express's own forms: a hop count, or the proxies' addresses and subnets.
 // `true` is refused: it trusts every hop, so a client that writes its own
 // X-Forwarded-For chooses the address it is limited by. `false` and blank are
@@ -97,35 +105,73 @@ export const sharedEnvSchema = z.object({
   // (§2). On only for the tests and the load box: no seller needs them, and
   // off they are in neither the API nor /docs.
   TEST_JOB_TYPES: z.stringbool().default(false),
+  // Billing (BILLING_SPEC B8). Unset turns it off: no checkout, no portal, no
+  // webhook, and every account on the plan its row says, Free without one.
+  // A test-mode key, sk_test_…, even on the live server (B1).
+  STRIPE_SECRET_KEY: optionalText(),
+  // The Pro price's id, price_…: what Checkout sells, and what makes a
+  // subscription Pro. Not secret.
+  STRIPE_PRICE_PRO: optionalText(),
 });
 
-export const apiEnvSchema = sharedEnvSchema.extend({
-  PORT: z.coerce.number().int().min(1).max(65535).default(3000),
-  JWT_ACCESS_SECRET: z.string().min(32, 'must be at least 32 characters'),
-  JWT_REFRESH_SECRET: z.string().min(32, 'must be at least 32 characters'),
-  ACCESS_TOKEN_TTL: duration.default('15m'),
-  REFRESH_TOKEN_TTL: duration.default('30d'),
-  CORS_ORIGINS: z
-    .string()
-    .default('')
-    .transform((raw) =>
-      raw
-        .split(',')
-        .map((origin) => origin.trim())
-        .filter(Boolean),
+// Billing is on with the key, and the key is no use without what it sells.
+const billingComplete = <T extends { STRIPE_SECRET_KEY?: string }>(
+  env: T,
+  ctx: z.RefinementCtx,
+  needed: (keyof T & string)[],
+) => {
+  if (env.STRIPE_SECRET_KEY === undefined) {
+    return;
+  }
+
+  for (const name of needed) {
+    if (env[name] === undefined) {
+      ctx.addIssue({
+        code: 'custom',
+        path: [name],
+        message: 'required when STRIPE_SECRET_KEY is set',
+      });
+    }
+  }
+};
+
+export const apiEnvSchema = sharedEnvSchema
+  .extend({
+    PORT: z.coerce.number().int().min(1).max(65535).default(3000),
+    JWT_ACCESS_SECRET: z.string().min(32, 'must be at least 32 characters'),
+    JWT_REFRESH_SECRET: z.string().min(32, 'must be at least 32 characters'),
+    ACCESS_TOKEN_TTL: duration.default('15m'),
+    REFRESH_TOKEN_TTL: duration.default('30d'),
+    CORS_ORIGINS: z
+      .string()
+      .default('')
+      .transform((raw) =>
+        raw
+          .split(',')
+          .map((origin) => origin.trim())
+          .filter(Boolean),
+      ),
+    // Unset, a request's address is its socket's and X-Forwarded-For is ignored.
+    TRUST_PROXY: trustProxy.optional(),
+    // Off only in the tests, which register hundreds of accounts from one
+    // address. Never off in production.
+    RATE_LIMITS: z.stringbool().default(true),
+    // The operator's switch for every API key at once (§6.3f): off, no key is
+    // made and none authenticates. Read at boot, so a restart flips it.
+    API_KEYS_ENABLED: z.stringbool().default(true),
+    RELAY_FAULT_AFTER_COMMIT: z.stringbool().default(false),
+    ARGONID_TIME_COST: z.coerce.number().int().positive().default(2),
+    ARGONID_MEMORY_COST: z.coerce.number().int().positive().default(19456),
+    // The dashboard page Checkout and the Portal send a seller back to
+    // (BILLING_SPEC B4). Blank reads as unset.
+    BILLING_RETURN_URL: z.preprocess(
+      (url) => (typeof url === 'string' && url.trim() === '' ? undefined : url),
+      z.url().optional(),
     ),
-  // Unset, a request's address is its socket's and X-Forwarded-For is ignored.
-  TRUST_PROXY: trustProxy.optional(),
-  // Off only in the tests, which register hundreds of accounts from one
-  // address. Never off in production.
-  RATE_LIMITS: z.stringbool().default(true),
-  // The operator's switch for every API key at once (§6.3f): off, no key is
-  // made and none authenticates. Read at boot, so a restart flips it.
-  API_KEYS_ENABLED: z.stringbool().default(true),
-  RELAY_FAULT_AFTER_COMMIT: z.stringbool().default(false),
-  ARGONID_TIME_COST: z.coerce.number().int().positive().default(2),
-  ARGONID_MEMORY_COST: z.coerce.number().int().positive().default(19456),
-});
+  })
+  .superRefine((env, ctx) =>
+    billingComplete(env, ctx, ['STRIPE_PRICE_PRO', 'BILLING_RETURN_URL']),
+  );
 
 export const workerEnvSchema = sharedEnvSchema
   .extend({
@@ -172,7 +218,8 @@ export const workerEnvSchema = sharedEnvSchema
       path: ['AI_DAILY_BUDGET_USD'],
       message: 'required when LLM_PROVIDER is claude',
     },
-  );
+  )
+  .superRefine((env, ctx) => billingComplete(env, ctx, ['STRIPE_PRICE_PRO']));
 
 export type SharedEnv = z.infer<typeof sharedEnvSchema>;
 export type WorkerEnv = z.infer<typeof workerEnvSchema>;

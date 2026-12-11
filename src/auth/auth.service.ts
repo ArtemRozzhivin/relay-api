@@ -9,6 +9,26 @@ import {
   InvalidCredentialsError,
 } from '../common/errors/app-error.js';
 import { isUniqueViolation } from '../prisma/unique-violation.js';
+import type { Prisma, User } from '../generated/prisma/client.js';
+
+// What a client is shown of an account, named field by field rather than all
+// but the password hash: a column added to User later, its Stripe customer
+// say, stays out of every answer until it is named here.
+const USER_VIEW = {
+  id: true,
+  email: true,
+  role: true,
+  createdAt: true,
+  updatedAt: true,
+} satisfies Prisma.UserSelect;
+
+const viewOf = ({ id, email, role, createdAt, updatedAt }: User) => ({
+  id,
+  email,
+  role,
+  createdAt,
+  updatedAt,
+});
 
 @Injectable()
 export class AuthService {
@@ -40,10 +60,8 @@ export class AuthService {
     const accessToken = await this.jwtService.signAsync(payload);
     const refreshToken = await this.tokenService.issueRefreshToken(user.id);
 
-    const { passwordHash: _passwordHash, ...rest } = user;
-
     return {
-      user: rest,
+      user: viewOf(user),
       accessToken,
       refreshToken,
     };
@@ -58,9 +76,7 @@ export class AuthService {
           email,
           passwordHash,
         },
-        omit: {
-          passwordHash: true,
-        },
+        select: USER_VIEW,
       });
 
       return user;
@@ -77,7 +93,7 @@ export class AuthService {
 
     const user = await this.dbService.user.findUnique({
       where: { id: result.userId },
-      omit: { passwordHash: true },
+      select: { id: true, email: true, role: true },
     });
 
     if (!user) {

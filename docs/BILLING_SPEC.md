@@ -205,12 +205,12 @@ integration's.
 
 | Route | Answers |
 |---|---|
-| `GET /billing` | `200` — `plan`, `subscription` (`status`, `currentPeriodEnd`, `cancelAtPeriodEnd`) or `null`, `limits` (`aiProductsPerMonth`, `products`, `apiKeys`), `usage` (`aiProducts`, `aiResetsAt`, `products`, `apiKeys`) |
+| `GET /billing` | `200` — `plan`, `billingEnabled`, `subscription` (`status`, `currentPeriodEnd`, `cancelAtPeriodEnd`) or `null`, `limits` (`aiProductsPerMonth`, `products`, `apiKeys`), `usage` (`aiProducts`, `aiResetsAt`, `products`, `apiKeys`) |
 | `POST /billing/checkout` | `200 { url }` · `409 ALREADY_SUBSCRIBED` · `503 BILLING_DISABLED` |
 | `POST /billing/portal` | `200 { url }` · `409 NO_SUBSCRIPTION` · `503 BILLING_DISABLED` |
 | `POST /billing/webhook` | `200` · `400 WEBHOOK_SIGNATURE_INVALID` · `503 BILLING_DISABLED` |
 
-`GET /billing` works with billing off: every account is then on Free unless a test made it Pro.
+`GET /billing` works with billing off, saying so in `billingEnabled`: every account is then on Free unless a test made it Pro. Checkout returns to `BILLING_RETURN_URL` with `?checkout=success` or `?checkout=cancelled`, the Portal with `?portal=closed`.
 `BILLING_DISABLED` is any route that needs Stripe while `STRIPE_SECRET_KEY` is unset, which is the
 case in every test tier and on a developer's machine without a key. The contract goes to the
 dashboard's guide (`relay-front/docs/relay/`) in the same change as the routes.

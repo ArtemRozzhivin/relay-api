@@ -1109,8 +1109,12 @@ I.1 and I.2 need no Stripe account, so they come first while the owner sets one 
   ```
   _Done 2026-12-10. A refused batch asks nothing; its products fail saying why and when it resets._
   ```
-- [ ] **I.3 · Checkout and the Portal** — `StripeGateway`, `GET /billing`, `POST /billing/checkout`
+- [x] **I.3 · Checkout and the Portal** — `StripeGateway`, `GET /billing`, `POST /billing/checkout`
   and `POST /billing/portal`; the contract mirrored in the dashboard's guide (B4.1, B4.2, B7)
+  ```
+  _Done 2026-12-11. Found on the way: a blank setting read back as '' (now validated values only),
+  and login and register answering every new column of User (now named field by field)._
+  ```
 - [ ] **I.4 · The webhook and the sync** — signature over the **raw** body, `StripeEvent` dedupe by
   `eventId`, the `billing` queue, and the account's row rebuilt by **fetching from Stripe**, never
   from an event's payload or the order events came in (B4.3, B4.4)

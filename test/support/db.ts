@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import type { ModuleMetadata } from '@nestjs/common';
-import { ConfigModule } from '@nestjs/config';
 import { Test, type TestingModuleBuilder } from '@nestjs/testing';
 import { workerEnvSchema } from '../../src/config/env.schema.js';
+import { validatedConfig } from '../../src/config/validated-config.js';
 import type {
   Prisma,
   PrismaClient,
@@ -27,15 +27,7 @@ export const createTestModule = async (
   const moduleRef = await override(
     Test.createTestingModule({
       ...metadata,
-      imports: [
-        ConfigModule.forRoot({
-          isGlobal: true,
-          cache: true,
-          envFilePath: ['.env'],
-          validationSchema: workerEnvSchema,
-        }),
-        ...imports,
-      ],
+      imports: [validatedConfig(workerEnvSchema), ...imports],
     }),
   ).compile();
 

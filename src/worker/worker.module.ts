@@ -1,5 +1,5 @@
 import { Module } from '@nestjs/common';
-import { ConfigModule, ConfigService } from '@nestjs/config';
+import { ConfigService } from '@nestjs/config';
 import { BullModule } from '@nestjs/bullmq';
 import { LoggerModule } from 'nestjs-pino';
 import { PrismaModule } from '../prisma/prisma.module.js';
@@ -11,6 +11,7 @@ import { StrandedJobSweeper } from './stranded-job.sweeper.js';
 import { ImageFolderSweeper } from './image-folder.sweeper.js';
 import { StorageModule } from '../storage/storage.module.js';
 import { workerEnvSchema, type WorkerEnv } from '../config/env.schema.js';
+import { validatedConfig } from '../config/validated-config.js';
 import { buildWorkerLoggerParams } from '../common/logging/logger.params.js';
 import { MetricsModule } from '../metrics/metrics.module.js';
 import { JobMetrics } from './job-metrics.js';
@@ -18,12 +19,7 @@ import { DatabasePoolMetrics } from '../prisma/database-pool-metrics.js';
 
 @Module({
   imports: [
-    ConfigModule.forRoot({
-      isGlobal: true,
-      cache: true,
-      envFilePath: ['.env'],
-      validationSchema: workerEnvSchema,
-    }),
+    validatedConfig(workerEnvSchema),
     LoggerModule.forRootAsync({
       inject: [ConfigService],
       useFactory: buildWorkerLoggerParams,

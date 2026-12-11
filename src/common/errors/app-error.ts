@@ -9,6 +9,7 @@ export type ErrorKind =
   | 'CONFLICT'
   | 'UNPROCESSABLE'
   | 'LIMIT_REACHED'
+  | 'UNAVAILABLE'
   | 'INTERNAL';
 
 export abstract class AppError extends Error {
@@ -274,5 +275,35 @@ export class TooManyUploadsError extends AppError {
 
   constructor(perDay: number) {
     super(`At most ${perDay} uploads can be started in 24 hours`);
+  }
+}
+
+// 503: the server could take the request, but this deployment has billing
+// turned off (BILLING_SPEC B7). Not a client error: the same request works on
+// a server with Stripe set up.
+export class BillingDisabledError extends AppError {
+  readonly kind = 'UNAVAILABLE' as const;
+  readonly code = 'BILLING_DISABLED';
+
+  constructor() {
+    super('Billing is turned off on this server');
+  }
+}
+
+export class AlreadySubscribedError extends AppError {
+  readonly kind = 'CONFLICT' as const;
+  readonly code = 'ALREADY_SUBSCRIBED';
+
+  constructor() {
+    super('The account is already on Pro; manage it from the billing portal');
+  }
+}
+
+export class NoSubscriptionError extends AppError {
+  readonly kind = 'CONFLICT' as const;
+  readonly code = 'NO_SUBSCRIPTION';
+
+  constructor() {
+    super('The account has never subscribed, so there is nothing to manage');
   }
 }

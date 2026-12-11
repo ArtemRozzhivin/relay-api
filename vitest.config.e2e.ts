@@ -15,6 +15,9 @@ export default defineConfig({
       LLM_PROVIDER: 'fake',
       // The engine's tests run on MOCK and CHARGE, which only tests switch on.
       TEST_JOB_TYPES: 'true',
+      // Blank whatever .env holds: no test reaches Stripe. The tests of
+      // billing stand a fake in for it (BILLING_SPEC B9).
+      STRIPE_SECRET_KEY: '',
     },
     fileParallelism: false,
     testTimeout: 60_000,

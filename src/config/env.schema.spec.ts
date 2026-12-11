@@ -1,4 +1,5 @@
-import { ConfigModule, ConfigService } from '@nestjs/config';
+import { ConfigService } from '@nestjs/config';
+import { validatedConfig } from './validated-config.js';
 import { Test } from '@nestjs/testing';
 import express from 'express';
 import { describe, expect, it, vi } from 'vitest';
@@ -109,13 +110,7 @@ describe('apiEnvSchema', () => {
 
     try {
       const module = await Test.createTestingModule({
-        imports: [
-          ConfigModule.forRoot({
-            ignoreEnvFile: true,
-            cache: true,
-            validationSchema: apiEnvSchema,
-          }),
-        ],
+        imports: [validatedConfig(apiEnvSchema, { ignoreEnvFile: true })],
       }).compile();
       const config: ConfigService<ApiEnv, true> = module.get(ConfigService);
       const value = config.get('TRUST_PROXY', { infer: true });
@@ -163,6 +158,58 @@ describe('apiEnvSchema', () => {
     expect(result.success).toBe(false);
     expect(result.error?.issues[0]?.path).toEqual(['TRUST_PROXY']);
     expect(result.error?.issues[0]?.message).toContain('is not an address');
+  });
+
+  // Billing is on with the key, and the key is no use without what it sells
+  // and where Stripe sends the seller back (BILLING_SPEC B8).
+  describe('billing', () => {
+    const billing = {
+      STRIPE_SECRET_KEY: 'sk_test_x',
+      STRIPE_PRICE_PRO: 'price_x',
+      BILLING_RETURN_URL: 'https://dash.example/billing',
+    };
+
+    it('is off without a key, a blank one included', () => {
+      for (const key of [{}, { STRIPE_SECRET_KEY: '  ' }]) {
+        expect(
+          apiEnvSchema.parse({ ...valid, ...key }).STRIPE_SECRET_KEY,
+        ).toBeUndefined();
+      }
+    });
+
+    it('takes a key with a price and a return URL', () => {
+      expect(apiEnvSchema.parse({ ...valid, ...billing })).toMatchObject(
+        billing,
+      );
+    });
+
+    it('refuses a key without the price or the return URL, naming each', () => {
+      const result = apiEnvSchema.safeParse({
+        ...valid,
+        STRIPE_SECRET_KEY: 'sk_test_x',
+      });
+
+      expect(result.error?.issues).toMatchObject([
+        {
+          path: ['STRIPE_PRICE_PRO'],
+          message: 'required when STRIPE_SECRET_KEY is set',
+        },
+        {
+          path: ['BILLING_RETURN_URL'],
+          message: 'required when STRIPE_SECRET_KEY is set',
+        },
+      ]);
+    });
+
+    it('refuses a return URL that is not one', () => {
+      expect(
+        apiEnvSchema.safeParse({
+          ...valid,
+          ...billing,
+          BILLING_RETURN_URL: 'dash/billing',
+        }).success,
+      ).toBe(false);
+    });
   });
 });
 
@@ -245,6 +292,42 @@ describe('workerEnvSchema', () => {
         .success,
     ).toBe(false);
   });
+
+  // The worker's sync reads a subscription's plan from its price (B3).
+  it('refuses a Stripe key without the Pro price', () => {
+    expect(
+      workerEnvSchema.safeParse({ ...worker, STRIPE_SECRET_KEY: 'sk_test_x' })
+        .error?.issues,
+    ).toMatchObject([
+      {
+        path: ['STRIPE_PRICE_PRO'],
+        message: 'required when STRIPE_SECRET_KEY is set',
+      },
+    ]);
+  });
+
+  // Read as the worker reads it, through ConfigService. Without
+  // skipProcessEnv it answered a blank setting from process.env: a blank
+  // budget as '', a budget of nothing refusing every batch, and a blank
+  // Stripe key as a key.
+  it.each(['AI_DAILY_BUDGET_USD', 'STRIPE_SECRET_KEY'])(
+    'reads a blank %s as unset through ConfigService',
+    async (name) => {
+      for (const [key, value] of Object.entries({ ...worker, [name]: ' ' })) {
+        vi.stubEnv(key, value);
+      }
+
+      try {
+        const module = await Test.createTestingModule({
+          imports: [validatedConfig(workerEnvSchema, { ignoreEnvFile: true })],
+        }).compile();
+
+        expect(module.get(ConfigService).get(name)).toBeUndefined();
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
 
   it('caps nothing for the fake unless told to', () => {
     expect(workerEnvSchema.parse(worker).AI_DAILY_BUDGET_USD).toBeUndefined();
