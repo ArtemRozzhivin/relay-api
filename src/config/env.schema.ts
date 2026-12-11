@@ -146,12 +146,30 @@ export const workerEnvSchema = sharedEnvSchema
     RELAY_SWEEP_INTERVAL_MS: z.coerce.number().int().min(1000).default(60_000),
     RELAY_FAULT_SKIP_ABANDON: z.stringbool().default(false),
     RELAY_FAULT_AFTER_FAN_OUT: z.stringbool().default(false),
+    // What the whole server may spend on the model in a UTC day, in dollars
+    // (BILLING_SPEC B6): checked before every request, so a test card's Pro
+    // plan cannot run up the bill. Unset, nothing is capped, which is right
+    // for the fake, whose cost is pretend. Blank reads as unset.
+    AI_DAILY_BUDGET_USD: z.preprocess(
+      (budget) =>
+        typeof budget === 'string' && budget.trim() === '' ? undefined : budget,
+      z.coerce.number().positive().optional(),
+    ),
   })
   .refine(
     (env) =>
       env.LLM_PROVIDER !== 'claude' || env.ANTHROPIC_API_KEY !== undefined,
     {
       path: ['ANTHROPIC_API_KEY'],
+      message: 'required when LLM_PROVIDER is claude',
+    },
+  )
+  // A real model is real money: no key without a cap on the day (D33).
+  .refine(
+    (env) =>
+      env.LLM_PROVIDER !== 'claude' || env.AI_DAILY_BUDGET_USD !== undefined,
+    {
+      path: ['AI_DAILY_BUDGET_USD'],
       message: 'required when LLM_PROVIDER is claude',
     },
   );

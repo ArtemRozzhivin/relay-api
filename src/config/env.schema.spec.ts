@@ -189,6 +189,7 @@ describe('workerEnvSchema', () => {
     const result = workerEnvSchema.safeParse({
       ...worker,
       LLM_PROVIDER: 'claude',
+      AI_DAILY_BUDGET_USD: '2',
       ...key,
     });
 
@@ -200,19 +201,53 @@ describe('workerEnvSchema', () => {
     ]);
   });
 
-  it('takes Claude with a key', () => {
+  it('takes Claude with a key and a daily budget', () => {
     const env = workerEnvSchema.parse({
       ...worker,
       LLM_PROVIDER: 'claude',
       LLM_MODEL: 'claude-haiku-5-5',
       ANTHROPIC_API_KEY: 'sk-test',
+      AI_DAILY_BUDGET_USD: '2.50',
     });
 
     expect(env).toMatchObject({
       LLM_PROVIDER: 'claude',
       LLM_MODEL: 'claude-haiku-5-5',
       ANTHROPIC_API_KEY: 'sk-test',
+      AI_DAILY_BUDGET_USD: 2.5,
     });
+  });
+
+  // A real model is real money, and the server is open to anyone who signs
+  // up (BILLING_SPEC B6).
+  it.each([
+    ['unset', {}],
+    ['blank', { AI_DAILY_BUDGET_USD: ' ' }],
+  ])('refuses Claude with the daily budget %s', (_label, budget) => {
+    const result = workerEnvSchema.safeParse({
+      ...worker,
+      LLM_PROVIDER: 'claude',
+      ANTHROPIC_API_KEY: 'sk-test',
+      ...budget,
+    });
+
+    expect(result.error?.issues).toMatchObject([
+      {
+        path: ['AI_DAILY_BUDGET_USD'],
+        message: 'required when LLM_PROVIDER is claude',
+      },
+    ]);
+  });
+
+  it.each(['0', '-1', 'two'])('refuses a daily budget of %s', (budget) => {
+    expect(
+      workerEnvSchema.safeParse({ ...worker, AI_DAILY_BUDGET_USD: budget })
+        .success,
+    ).toBe(false);
+  });
+
+  it('caps nothing for the fake unless told to', () => {
+    expect(workerEnvSchema.parse(worker).AI_DAILY_BUDGET_USD).toBeUndefined();
   });
 
   // Its price is unknown, so the cost each job records would be wrong.

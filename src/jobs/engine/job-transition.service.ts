@@ -14,6 +14,7 @@ import { outboxEntry } from '../delivery/job-queue.js';
 import { pipelineKey } from './pipeline-keys.js';
 import { UNFINISHED_STATUSES } from './job-statuses.js';
 import { chunked } from '../../common/collections/chunked.js';
+import { dayOf, toMicros } from '../../billing/periods.js';
 
 const FINISHED: ReadonlySet<unknown> = new Set<JobStatus>([
   'SUCCEEDED',
@@ -367,22 +368,36 @@ export class JobTransitionService {
   }
 
   /**
-   * Adds one reply's usage to the job's totals. No lease and no status: what a
-   * stale attempt spent was spent, and an increment overwrites nobody's value.
-   * Postgres rounds the cost to the millionth of a dollar.
+   * Adds one reply's usage to the job's totals, and its cost to the server's
+   * spend for the UTC day, which `AI_DAILY_BUDGET_USD` is checked against
+   * (BILLING_SPEC B6). No lease and no status: what a stale attempt spent was
+   * spent, and an increment overwrites nobody's value. Postgres rounds the
+   * cost to the millionth of a dollar.
    */
   async addModelUsage(
     jobId: string,
     { tokensIn, tokensOut, estimatedCostUsd }: ModelUsage,
+    now = new Date(),
   ) {
-    await this.prisma.job.updateMany({
-      where: { id: jobId },
-      data: {
-        tokensIn: { increment: tokensIn },
-        tokensOut: { increment: tokensOut },
-        estimatedCostUsd: { increment: estimatedCostUsd },
-      },
-    });
+    // The day's total in the same transaction as the job's, so the budget
+    // never counts a request its job does not, nor misses one it does (B6).
+    // ON CONFLICT rather than a read and a write: every request of the day
+    // adds to one row, and two at once must both land.
+    await this.prisma.$transaction([
+      this.prisma.job.updateMany({
+        where: { id: jobId },
+        data: {
+          tokensIn: { increment: tokensIn },
+          tokensOut: { increment: tokensOut },
+          estimatedCostUsd: { increment: estimatedCostUsd },
+        },
+      }),
+      this.prisma.$executeRaw`
+        INSERT INTO "AiSpendDay" ("day", "costMicros")
+        VALUES (${dayOf(now)}::date, ${toMicros(estimatedCostUsd)})
+        ON CONFLICT ("day")
+        DO UPDATE SET "costMicros" = "AiSpendDay"."costMicros" + EXCLUDED."costMicros"`,
+    ]);
   }
 
   // The attempt stopped for a reason that is not the job's: the worker is

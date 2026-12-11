@@ -194,8 +194,9 @@ can end over the budget by what the AI queue has in flight. At about $0.013 a ba
 The Anthropic Console's monthly limit is the backstop for anything this misses. If it is ever hit,
 requests fail with the provider's error, and those batches dead-letter where they can be re-driven.
 
-`AI_DAILY_BUDGET_USD` is **required when `LLM_PROVIDER=claude`** and unset otherwise. The fake costs
-nothing real, and a cap counting its pretend price would stop the load tests.
+`AI_DAILY_BUDGET_USD` is **required when `LLM_PROVIDER=claude`**, and unset caps nothing. Left
+unset for the fake, which costs nothing real: a cap counting its pretend price would stop the load
+tests. Its cost is still added to the day, so a test can set a budget and watch it run out.
 
 ## B7. API
 

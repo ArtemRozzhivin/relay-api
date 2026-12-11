@@ -29,6 +29,7 @@ model User {
   products      Product[]
   uploadSlips   UploadSlip[]
   subscription  Subscription?
+  usageCounters UsageCounter[]
 }
 
 model RefreshToken {
@@ -293,4 +294,29 @@ model Product {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([userId, sku])
+}
+
+/// What an account has used of a monthly allowance (BILLING_SPEC B6, D27). Written in the
+/// transaction that writes the `SideEffect` naming the job that used it, under the account's
+/// lock, so a retried job never counts twice and two jobs never both take the last of it.
+model UsageCounter {
+  userId String @db.Uuid
+  /// The calendar month in UTC, as `2026-12`: every account's allowance resets at once.
+  period String
+  /// What is counted. `ai_products`: products sent to the model.
+  metric String
+  /// **DB** `CHECK`
+  used   Int    @default(0)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, period, metric])
+}
+
+/// What the whole server spent on the model in one UTC day, against `AI_DAILY_BUDGET_USD`
+/// (BILLING_SPEC B6). Added to in the transaction that adds a request's cost to its job.
+model AiSpendDay {
+  day        DateTime @id @db.Date
+  /// Millionths of a dollar, so a day of requests adds up exactly. **DB** `CHECK`
+  costMicros BigInt   @default(0)
 }

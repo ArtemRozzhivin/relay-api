@@ -10,6 +10,7 @@ import type { JobProgress } from './job-progress.js';
  */
 export const recordingContext = ({
   stopAfterChecks = Infinity,
+  jobId = 'a-job',
   userId = 'a-user',
   attempt = 1,
   lastAttempt = false,
@@ -19,6 +20,12 @@ export const recordingContext = ({
 }: {
   /** How many `shouldStop()` calls answer false before one answers true. */
   stopAfterChecks?: number;
+
+  /**
+   * A real job's id when the handler writes a row that refers to its job, as
+   * a `SideEffect` does.
+   */
+  jobId?: string;
   userId?: string;
   attempt?: number;
   lastAttempt?: boolean;
@@ -43,7 +50,7 @@ export const recordingContext = ({
   let checks = 0;
 
   const context: JobContext = {
-    jobId: 'a-job',
+    jobId,
     userId,
     attempt,
     lastAttempt,

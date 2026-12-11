@@ -873,6 +873,15 @@ enrichment hash, so every product is asked again; it was raised once, to 2, for 
 the API and a worker told to use it, and checks each product's category and each batch's cost.
 Billed to the key in `.env`: run by hand only, never in CI. _Built in J.1; the pipeline in J.2._
 
+**What it may spend** (PI, I.2; [BILLING_SPEC](BILLING_SPEC.md) B6). Before its first request a
+batch takes its products from the account's allowance for the month — 100 on Free, 5 000 on Pro
+— whole or not at all, through the `SideEffect` `<jobId>:quota` (D27), so a job is counted once
+however often it runs. Products already enriched for their text are not sent and not counted.
+Before every request, the first and the corrective, the server's spend for the UTC day is
+compared with `AI_DAILY_BUDGET_USD`; each request's cost is added to it as it is added to its
+job. A batch either check refuses asks nothing: its products fail with the reason, which names
+the limit and when it resets, and are asked again the next time they are named.
+
 The corrective request names only the products that need it, each with its reason, and only the
 text the model needs — sku, name and description, never an id or the owner. A failure clears any
 category and tags the product had: they were made from older text. In `GET /products`, each
@@ -1905,6 +1914,7 @@ that fed only `ConfigService` would leave those four on their defaults.
 | `LLM_PROVIDER` | `fake` \| `claude` | ✓ | ✓ | Default `fake`. Which model answers `ai.enrich` (§6.3d). The API reads it only because it builds every handler; it never asks the model. Forced to `fake` in every test tier |
 | `LLM_MODEL` | enum | ✓ | ✓ | Default `claude-sonnet-5-5`; or `claude-opus-5-5`, `claude-haiku-5-5`. A model without a known price is refused |
 | `ANTHROPIC_API_KEY` | str? | — | ✓ | Required with `LLM_PROVIDER=claude`; blank reads as unset. Every request is billed to it (D33) |
+| `AI_DAILY_BUDGET_USD` | number? | — | ✓ | Required with `LLM_PROVIDER=claude`; blank reads as unset, which caps nothing. What the whole server may spend on the model in a UTC day, checked before every request ([BILLING_SPEC](BILLING_SPEC.md) B6) |
 | `LOG_LEVEL` | enum | ✓ | ✓ | |
 | `CORS_ORIGINS` | csv | ✓ | — | The origins a browser may call from, over HTTP and the socket alike. Empty: none (§15.2) |
 | `TRUST_PROXY` | hops or csv? | ✓ | — | The proxy whose `X-Forwarded-For` names the client: a hop count, or its addresses (`loopback`, `linklocal`, `uniquelocal`, an address, `address/bits`). Unset, blank or `false`: none, and the address is the connection's. `true` is refused, and so is an entry Express could not read, by name, before the API starts (§15.2) |
@@ -3370,6 +3380,7 @@ A spec line that survives contact with code should be **edited, not defended**.
 | 2026-10-28 | §9.2 — `job.updated` carries `progress`, and progress emits are throttled to one per job per 500 ms with the last one always sent. The window governs the database write too: one clock, one staleness window, and it also bounds the write amplification a client could ask for with `steps: 100`. A12b registered for both halves. |
 | 2026-10-28 | §5, §6.2, §9.2, D22 — `CANCELLED` and `cancelRequested` added, with `POST /jobs/:id/cancel`. The API may finish only a `QUEUED` job; a `RUNNING` one is finished by the worker when its handler stops at a boundary. The worker checks the flag before claiming, so a cancel never strands a job and a retry never re-runs a cancelled handler. A cancel of a job that already succeeded or was dead-lettered is `409 JOB_ALREADY_FINISHED`; only an already-cancelled job answers `202`. §4.3's `progress` row corrected to `<=`. |
 | 2026-10-28 | §6.2, §14, D11 — **decided**: `POST /jobs/retry` re-drives dead letters by type, error code and dead-letter window, one bounded batch per call, writing outbox rows in the same transaction so the relay publishes them. A5c registered. The dead-letter error codes are one list the worker's writes are checked against at compile time. |
+| 2026-12-10 | §6.3d, §11, D27, D33 — what the model may spend (PI, I.2). `ai.enrich` takes a batch's products from the account's monthly allowance before asking, whole or not at all, through `SideEffect` `<jobId>:quota` and `UsageCounter`, under the account's lock. Each request's cost is added to `AiSpendDay`, and `AI_DAILY_BUDGET_USD`, required with `LLM_PROVIDER=claude`, is checked before every request. A refused batch's products fail with the reason. |
 | 2026-12-09 | §6.3f, D32 — plans and their limits (PI, I.1). `Subscription` holds an account's plan, Free when there is none. The store's product limit and the API key limit are the plan's, read inside the transaction that acts on them, under the account's lock: 500 products and one key on Free, 5 000 and five on Pro. A downgrade deletes nothing. A store over its limit keeps its products and takes no new sku, and keys past the limit are switched off (`ApiKey.disabledAt`, `403 API_KEY_DISABLED`), oldest kept, and back on after an upgrade. |
 | 2026-12-09 | D27, D32, D33 — PI's spec written as [`BILLING_SPEC.md`](BILLING_SPEC.md). Free and Pro ($19 a month), Stripe in test mode. Free: 100 products sent to the model a month, 500 in the store, 1 API key. Pro: 5 000, 5 000 and 5. Pro's store stays at D32's 5 000, since test mode gives Pro to anyone. The plan is written only from a fetch from Stripe, by a sync on Relay's own `billing` queue under the account's lock. The AI allowance is taken through `SideEffect` as `'<jobId>:quota'`, and a server-wide `AI_DAILY_BUDGET_USD`, required with `LLM_PROVIDER=claude`, is checked before every request. |
 | 2026-12-09 | §2, §11 — `MOCK` and `CHARGE` are the tests' alone. `TEST_JOB_TYPES`, off by default, decides whether `POST /jobs` takes them; every test tier and the load box switch it on. Off, a submit naming one is a `400`, and neither is in `/docs`, the `type` filters or the metrics. The worker keeps their handlers, so a job made while it was on still runs. The API loads `.env` before any module, as the worker does, since the switch is read as the submit's schema loads. |

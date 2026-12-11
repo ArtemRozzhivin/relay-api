@@ -105,6 +105,37 @@ describe("a job's model usage", () => {
     expect((await usageOf(job.id)).estimatedCostUsd).toBe(0.000006);
   });
 
+  // The server's total for the day, which AI_DAILY_BUDGET_USD is checked
+  // against (BILLING_SPEC B6). A day far ahead, so no other test's requests
+  // land in it.
+  describe("the server's spend for the day", () => {
+    const DAY = new Date('2099-03-04T00:00:00Z');
+    const LATER_THAT_DAY = new Date('2099-03-04T23:59:59Z');
+
+    const spentOn = async (day: Date) =>
+      (await prisma.aiSpendDay.findUnique({ where: { day } }))?.costMicros;
+
+    afterAll(() => prisma.aiSpendDay.deleteMany({ where: { day: DAY } }));
+
+    it('adds each reply, from every job, to the day it was made on', async () => {
+      const [one, two] = [await jobFor(), await jobFor()];
+      const reply = { tokensIn: 1, tokensOut: 1, estimatedCostUsd: 0.0125 };
+
+      // Twenty at once: each adds to one row, and none may be lost.
+      await Promise.all(
+        Array.from({ length: 20 }, (_, n) =>
+          transitions.addModelUsage(
+            (n % 2 === 0 ? one : two).id,
+            reply,
+            n % 2 === 0 ? DAY : LATER_THAT_DAY,
+          ),
+        ),
+      );
+
+      expect(await spentOn(DAY)).toBe(250_000n);
+    });
+  });
+
   // The floor under the code that adds: no total goes below nothing.
   it.each([
     ['tokens in', `"tokensIn" = -1`],

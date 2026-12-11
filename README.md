@@ -172,12 +172,15 @@ Enrichment uses the fake until you switch it on in `.env`:
 LLM_PROVIDER=claude
 LLM_MODEL=claude-sonnet-5-5       # or claude-haiku-5-5, claude-opus-5-5
 ANTHROPIC_API_KEY=...             # from console.anthropic.com; the worker reads it
+AI_DAILY_BUDGET_USD=1             # the most the server spends on the model in a UTC day
 ```
 
 Every request is billed to that key: a batch of 20 products cost $0.013 with Sonnet, measured, so a
-full store of 5 000 costs about $3.20 with Sonnet and $0.16 with Haiku. Set a spend limit on the key's account in the Anthropic Console. Nothing yet limits
-what one account of Relay's spends on AI, so a public deployment should not get a key until it does
-([D33](docs/TECH_SPEC.md#16-open-decisions-register)). `npm run test:live` checks the key and the
+full store of 5 000 costs about $3.20 with Sonnet and $0.16 with Haiku. Two limits come before the
+model is asked: each account's allowance for the month (100 products on Free, 5 000 on Pro), and
+`AI_DAILY_BUDGET_USD` for the whole server, which the worker needs with `claude`
+([BILLING_SPEC](docs/BILLING_SPEC.md) B6). Set a spend limit on the key's account in the Anthropic
+Console as well, for anything they miss. `npm run test:live` checks the key and the
 setup: it asks the real model about three products, then runs a pipeline of 24 through the API and a
 worker, so it needs the stack running, as the assertions do. It costs about two cents.
 
@@ -250,9 +253,8 @@ The box's API answers on port 3100 and its Postgres on 5433.
 
 One server runs everything from [`deploy/compose.yml`](deploy/compose.yml): Caddy for HTTPS, the
 API, a worker, Redis and Postgres. Only Caddy is reachable from outside
-([§15.4](docs/TECH_SPEC.md#154-phase-11--written-2026-12-04)). Its worker runs the fake model:
-anyone may sign up there, and nothing yet limits what one account spends on AI
-([D33](docs/TECH_SPEC.md#16-open-decisions-register)).
+([§15.4](docs/TECH_SPEC.md#154-phase-11--written-2026-12-04)). Its worker runs the fake model
+until billing is live there ([D33](docs/TECH_SPEC.md#16-open-decisions-register), PI).
 
 **A merge to `main` releases itself.** Once CI passes,
 [`deploy.yml`](.github/workflows/deploy.yml) builds the images on an ARM runner, pushes them to

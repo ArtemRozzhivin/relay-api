@@ -18,11 +18,28 @@ import {
 } from '../../../enrichment/enrichment-reply.js';
 import { isEnrichedForCurrentText } from '../../../products/product-state.js';
 import { ProductTally } from '../product-tally.js';
+import {
+  AiAllowanceService,
+  type AllowanceAnswer,
+} from '../../../billing/ai-allowance.service.js';
+import { PLAN_NAMES } from '../../../billing/plans.js';
 
 type Target = Awaited<ReturnType<ProductsService['forEnrichment']>>[number];
 
 const correctionFor = (problems: Map<string, string>) =>
   [...problems].map(([sku, problem]) => `${sku}: ${problem}`).join('\n');
+
+// Why a product was not sent to the model (BILLING_SPEC B6). Recorded as its
+// enrichment error, so a seller reads it on the product, and the product is
+// asked again the next time it is named.
+const BUDGET_SPENT =
+  "Relay's AI budget for today is spent; name the product again after 00:00 UTC";
+
+const allowanceUsed = (
+  { plan, limit, used, resetsAt }: Extract<AllowanceAnswer, { taken: false }>,
+  amount: number,
+) =>
+  `The ${PLAN_NAMES[plan]} plan's AI allowance is used: ${limit} products a month, ${used} used, this batch needs ${amount}. It resets on ${resetsAt.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })} (00:00 UTC)`;
 
 @Injectable()
 export class AiEnrichJobHandler extends JobHandler<PayloadOf<'ai.enrich'>> {
@@ -33,6 +50,7 @@ export class AiEnrichJobHandler extends JobHandler<PayloadOf<'ai.enrich'>> {
   constructor(
     @Inject(LLM_PROVIDER) private readonly llm: LlmProvider,
     private readonly products: ProductsService,
+    private readonly allowance: AiAllowanceService,
   ) {
     super();
   }
@@ -87,7 +105,20 @@ export class AiEnrichJobHandler extends JobHandler<PayloadOf<'ai.enrich'>> {
       void context.reportProgress({ processed: handled, total: todo.length });
     };
 
-    const first = await this.ask(context, todo);
+    // The whole batch is refused or none of it: what the model is not asked
+    // about fails with the reason, and costs neither the bill nor the
+    // account's allowance.
+    const refused = await this.refusal(context, todo.length);
+
+    if (refused !== undefined) {
+      context.log(`not asking the model: ${refused}`);
+
+      for (const product of todo) {
+        await record(product, { problem: refused });
+      }
+    }
+
+    const first = await this.ask(context, refused === undefined ? todo : []);
 
     // Before the corrective request, not after it: a 429 on that request runs
     // the job again, and the run after it skips what is recorded here.
@@ -100,19 +131,29 @@ export class AiEnrichJobHandler extends JobHandler<PayloadOf<'ai.enrich'>> {
     }
 
     const again = todo.filter(({ sku }) => first.problems.has(sku));
-    const second = await this.ask(
-      context,
-      again,
-      correctionFor(first.problems),
-    );
 
-    for (const product of again) {
-      const answer = second.answers.get(product.sku);
-
-      await record(
-        product,
-        answer ? { answer } : { problem: second.problems.get(product.sku)! },
+    // Asked again before the corrective request: it costs money too, and the
+    // first may have spent the day's last of it. Its products were counted
+    // against the allowance with the first.
+    if (again.length > 0 && (await this.allowance.budgetSpent())) {
+      for (const product of again) {
+        await record(product, { problem: BUDGET_SPENT });
+      }
+    } else {
+      const second = await this.ask(
+        context,
+        again,
+        correctionFor(first.problems),
       );
+
+      for (const product of again) {
+        const answer = second.answers.get(product.sku);
+
+        await record(
+          product,
+          answer ? { answer } : { problem: second.problems.get(product.sku)! },
+        );
+      }
     }
 
     const foundSkus = new Set(found.map(({ sku }) => sku));
@@ -131,6 +172,30 @@ export class AiEnrichJobHandler extends JobHandler<PayloadOf<'ai.enrich'>> {
       ).length,
       notFound: requested.filter((sku) => !foundSkus.has(sku)),
     };
+  }
+
+  /**
+   * Why the model may not be asked about `amount` products, or `undefined`
+   * when it may (B6). The server's budget first: a batch it refuses leaves
+   * the account's allowance alone. A batch this job already counted, on an
+   * earlier attempt, is not counted again.
+   */
+  private async refusal(context: JobContext, amount: number) {
+    if (amount === 0) {
+      return undefined;
+    }
+
+    if (await this.allowance.budgetSpent()) {
+      return BUDGET_SPENT;
+    }
+
+    const answer = await this.allowance.take(
+      context.userId,
+      context.jobId,
+      amount,
+    );
+
+    return answer.taken ? undefined : allowanceUsed(answer, amount);
   }
 
   /**

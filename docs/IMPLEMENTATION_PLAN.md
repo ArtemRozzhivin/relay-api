@@ -1102,10 +1102,13 @@ I.1 and I.2 need no Stripe account, so they come first while the owner sets one 
   ```
   _Done 2026-12-09. Every account starts on Free; the tests that import more than 500 ask for Pro._
   ```
-- [ ] **I.2 · What the model may spend** — `UsageCounter` and `AiSpendDay`. `ai.enrich` takes the
+- [x] **I.2 · What the model may spend** — `UsageCounter` and `AiSpendDay`. `ai.enrich` takes the
   account's allowance through `SideEffect` with `effectKey = '<jobId>:quota'` (D27), so a retried
   batch cannot count twice, and checks the server's `AI_DAILY_BUDGET_USD` before every request
   (B6). Until now nothing limited it: the AI queue's 20 jobs a minute bound every account together
+  ```
+  _Done 2026-12-10. A refused batch asks nothing; its products fail saying why and when it resets._
+  ```
 - [ ] **I.3 · Checkout and the Portal** — `StripeGateway`, `GET /billing`, `POST /billing/checkout`
   and `POST /billing/portal`; the contract mirrored in the dashboard's guide (B4.1, B4.2, B7)
 - [ ] **I.4 · The webhook and the sync** — signature over the **raw** body, `StripeEvent` dedupe by
