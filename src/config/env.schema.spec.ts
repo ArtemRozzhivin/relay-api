@@ -206,6 +206,26 @@ describe('apiEnvSchema', () => {
       ]);
     });
 
+    // Billing is sold in test mode (BILLING_SPEC B1): a live key would
+    // charge real cards.
+    it.each(['sk_live_x', 'rk_live_x', 'pk_test_x'])(
+      'refuses a key that is not a test-mode secret (%s)',
+      (key) => {
+        const result = apiEnvSchema.safeParse({
+          ...valid,
+          ...billing,
+          STRIPE_SECRET_KEY: key,
+        });
+
+        expect(result.error?.issues).toMatchObject([
+          {
+            path: ['STRIPE_SECRET_KEY'],
+            message: 'must be a test-mode key, sk_test_… or rk_test_…',
+          },
+        ]);
+      },
+    );
+
     it('refuses a return URL that is not one', () => {
       expect(
         apiEnvSchema.safeParse({

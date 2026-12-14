@@ -221,7 +221,7 @@ dashboard's guide (`relay-front/docs/relay/`) in the same change as the routes.
 
 | Variable | Process | Rule |
 |---|---|---|
-| `STRIPE_SECRET_KEY` | API, worker | Optional; unset turns billing off (B7). A `sk_test_` key on the live server |
+| `STRIPE_SECRET_KEY` | API, worker | Optional; unset turns billing off (B7). A `sk_test_` key on the live server; a live key (`sk_live_`) is refused at boot |
 | `STRIPE_WEBHOOK_SECRET` | API | Required with the key: the endpoint's signing secret, `whsec_…` |
 | `STRIPE_PRICE_PRO` | API, worker | Required with the key: the Pro price's id, `price_…`. Not secret |
 | `BILLING_RETURN_URL` | API | Required with the key: the dashboard page Checkout and the Portal return to |
@@ -255,8 +255,26 @@ and fails its products with the reset date; a day at its budget fails the next b
 touching the allowance.
 
 **Live, by hand, once:** `stripe listen --forward-to localhost:3000/billing/webhook`, subscribe with
-the test card, watch the account become Pro, cancel in the Portal, and use `stripe trigger` and the
-test clock to end the period and watch it become Free.
+the test card, watch the account become Pro, cancel in the Portal, then end the subscription with
+`stripe subscriptions cancel <id> --confirm` (the period's end, now) and watch it become Free.
+
+Run on 2026-12-14 against the owner's sandbox, a local API and worker:
+
+- **Subscribe.** Two checkouts made one customer. Paid with 4242: `checkout.session.completed` and
+  `customer.subscription.created` arrived in the same second, both answered `200`, both synced;
+  `GET /billing` said Pro, active, renewing on 14 January 2027.
+- **Cancel in the Portal.** One `customer.subscription.updated`. The account stayed Pro with
+  `cancelAtPeriodEnd: true`. The Portal recorded it as `cancel_at` (the period's end) with
+  `cancel_at_period_end: false`: the gateway reads either as ending, and reading only the flag would
+  have shown "renews".
+- **End.** `customer.subscription.deleted`: Free, status `canceled`; of three API keys the oldest
+  stayed on and two were switched off, none revoked.
+- **Twice.** `stripe events resend` of the deletion: `200`, no second row, no second sync.
+
+Learned on the way: a Portal link expires within minutes, so the dashboard asks for one on the click
+and goes straight to it. A Checkout link lasts a day. The Stripe CLI may log in to the live account
+first: `stripe switch` picks the sandbox, and without a terminal `stripe login` finishes with
+`stripe login --complete-reauth`. Its login also expires; `stripe listen` then stops with a 401.
 
 ## B10. Not in this phase
 

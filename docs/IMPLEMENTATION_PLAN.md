@@ -1124,6 +1124,10 @@ I.1 and I.2 need no Stripe account, so they come first while the owner sets one 
   ```
 - [ ] **I.5 · Live in test mode** — the B9 run by hand with the Stripe CLI, then the server's
   webhook endpoint and env (B11)
+  ```
+  _Local half done 2026-12-14 (B9's record): subscribe, cancel, end and a resend, all as specified.
+  The server half waits for PI's review and merge: its endpoint, then its .env._
+  ```
 - [ ] **I.6 · The real model on the server** — D33's condition met: the Console limit set,
   `LLM_PROVIDER=claude`, the key and `AI_DAILY_BUDGET_USD` in the server's env, and one pipeline
   enriched there

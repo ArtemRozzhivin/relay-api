@@ -188,6 +188,31 @@ Console as well, for anything they miss. `npm run test:live` checks the key and 
 setup: it asks the real model about three products, then runs a pipeline of 24 through the API and a
 worker, so it needs the stack running, as the assertions do. It costs about two cents.
 
+## Billing on your machine
+
+Billing is off until `.env` has a Stripe **test-mode** key; with it, Checkout, the Portal and the
+webhook work against Stripe's sandbox, where no real money moves
+([BILLING_SPEC](docs/BILLING_SPEC.md) B11). In Stripe's dashboard, in test mode: a product with a
+recurring price of $19 a month, and the Customer Portal turned on. Then:
+
+```bash
+# .env — straight from Stripe's dashboard, never through a chat or a commit
+STRIPE_SECRET_KEY=sk_test_...
+STRIPE_PRICE_PRO=price_...
+BILLING_RETURN_URL=http://localhost:3001/settings/billing
+
+brew install stripe/stripe-cli/stripe && stripe login
+stripe switch   # the sandbox the key comes from: the CLI may start on the live account
+# The local signing secret, into .env without showing it:
+echo "STRIPE_WEBHOOK_SECRET=$(stripe listen --print-secret)" >> .env
+# Stripe's events, sent to the local API while this runs:
+stripe listen --forward-to localhost:3000/billing/webhook \
+  --events checkout.session.completed,customer.subscription.created,customer.subscription.updated,customer.subscription.deleted,customer.subscription.paused,customer.subscription.resumed
+```
+
+Restart the API and the worker after changing `.env`. Pay with the card `4242 4242 4242 4242`, any
+future date and any CVC.
+
 ## Tests
 
 | Tier        | Command                    | What it covers                                                          |

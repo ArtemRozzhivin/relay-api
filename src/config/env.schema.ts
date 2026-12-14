@@ -107,8 +107,12 @@ export const sharedEnvSchema = z.object({
   TEST_JOB_TYPES: z.stringbool().default(false),
   // Billing (BILLING_SPEC B8). Unset turns it off: no checkout, no portal, no
   // webhook, and every account on the plan its row says, Free without one.
-  // A test-mode key, sk_test_…, even on the live server (B1).
-  STRIPE_SECRET_KEY: optionalText(),
+  // A test-mode key, sk_test_…, even on the live server (B1). A live key is
+  // refused at boot: with it, Checkout would charge real cards.
+  STRIPE_SECRET_KEY: optionalText().refine(
+    (key) => key === undefined || /^(sk|rk)_test_/.test(key),
+    { message: 'must be a test-mode key, sk_test_… or rk_test_…' },
+  ),
   // The Pro price's id, price_…: what Checkout sells, and what makes a
   // subscription Pro. Not secret.
   STRIPE_PRICE_PRO: optionalText(),

@@ -42,6 +42,10 @@ x-app-env: &app-env
   AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
   # Until 11.9 decides what a public deployment may spend on a model.
   LLM_PROVIDER: fake
+  # Billing (BILLING_SPEC B8). Empty until the server's .env has a Stripe
+  # test-mode key: billing is then off, and every account on Free.
+  STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+  STRIPE_PRICE_PRO: ${STRIPE_PRICE_PRO:-}
 
 services:
   caddy:
@@ -125,6 +129,11 @@ services:
       # Every connection comes from Caddy: the API publishes no port, so only
       # a container on this network, in a private range, can reach it.
       TRUST_PROXY: uniquelocal
+      # Required once STRIPE_SECRET_KEY is set: the signing secret of the
+      # endpoint at https://$RELAY_DOMAIN/billing/webhook, and the dashboard
+      # page Checkout and the Portal return to.
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      BILLING_RETURN_URL: ${BILLING_RETURN_URL:-}
     healthcheck:
       test:
         - CMD
