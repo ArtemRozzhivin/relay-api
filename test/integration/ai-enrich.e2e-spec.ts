@@ -18,6 +18,7 @@ import { EnrichmentModule } from '../../src/enrichment/enrichment.module.js';
 import {
   LLM_PROVIDER,
   LlmRateLimitError,
+  LlmTimeoutError,
   estimateCostUsd,
   type LlmProvider,
   type LlmReply,
@@ -656,6 +657,35 @@ describe('the ai.enrich handler', () => {
           error: expect.stringMatching(/^Relay's AI budget for today is spent/),
         },
       });
+    });
+
+    // Anthropic may answer, and bill, a request after the worker stopped
+    // waiting: counted at its worst, it cannot slip past the day's budget.
+    it('records a request that timed out at the most it could have cost, and keeps what it counted', async () => {
+      const userId = await store(['MUG', 'Mug']);
+      const worstCase = { tokensIn: 3_000, tokensOut: 16_000 };
+      const first = contextOf(userId);
+
+      vi.spyOn(llm, 'enrich').mockRejectedValueOnce(
+        new LlmTimeoutError(worstCase, 60_000),
+      );
+
+      await expect(
+        handler.run(first.context, { skus: ['MUG'] }),
+      ).rejects.toBeInstanceOf(LlmTimeoutError);
+      expect(first.usages).toEqual([
+        {
+          ...worstCase,
+          estimatedCostUsd: estimateCostUsd(llm.price, worstCase),
+        },
+      ]);
+
+      // The next attempt meets a spent budget: what the timed-out request
+      // counted stays counted, as for a request that was answered.
+      vi.spyOn(allowance, 'budgetSpent').mockResolvedValue(true);
+      await handler.run(contextOf(userId).context, { skus: ['MUG'] });
+
+      expect(await usedThisMonth(userId)).toBe(1);
     });
 
     // The first request may spend the day's last cent; the corrective one

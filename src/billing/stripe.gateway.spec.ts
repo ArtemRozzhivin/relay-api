@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import type Stripe from 'stripe';
-import { StripeSdkGateway } from './stripe.gateway.js';
+import Stripe from 'stripe';
+import {
+  StripeCustomerMissingError,
+  StripeSdkGateway,
+} from './stripe.gateway.js';
 
 interface Sent {
   method: string;
@@ -10,9 +13,9 @@ interface Sent {
 }
 
 // Stands in for the network under the real SDK: records each request the SDK
-// would send, and answers with `reply`. What is tested is what Stripe would
-// receive, without an account or a connection.
-const recording = (reply: Record<string, unknown>) => {
+// would send, and answers with `reply`, with `status`. What is tested is what
+// Stripe would receive, without an account or a connection.
+const recording = (reply: Record<string, unknown>, status = 200) => {
   const sent: Sent[] = [];
   const client = {
     getClientName: () => 'recording',
@@ -32,7 +35,7 @@ const recording = (reply: Record<string, unknown>) => {
       });
 
       return {
-        getStatusCode: () => 200,
+        getStatusCode: () => status,
         getHeaders: () => ({ 'request-id': 'req_test' }),
         getRawResponse: () => null,
         toStream: () => {
@@ -72,6 +75,81 @@ describe('the Stripe gateway', () => {
       'metadata[userId]': 'u-1',
     });
     expect(sent[0]!.headers['Idempotency-Key']).toBe('relay-customer:u-1');
+  });
+
+  it('makes a customer that replaces a missing one under a key of its own', async () => {
+    const { sent, gateway } = recording({ id: 'cus_2' });
+
+    await gateway.createCustomer({
+      userId: 'u-1',
+      email: 'a@example.com',
+      replacing: 'cus_1',
+    });
+
+    expect(sent[0]!.headers['Idempotency-Key']).toBe(
+      'relay-customer:u-1:replacing:cus_1',
+    );
+  });
+
+  // Stripe's answer as the sandbox gave it on 2026-12-14, the same for each.
+  const noSuchCustomer = (param = 'customer') => ({
+    error: {
+      code: 'resource_missing',
+      message: "No such customer: 'cus_gone'",
+      param,
+      type: 'invalid_request_error',
+    },
+  });
+
+  it.each([
+    [
+      'Checkout',
+      (gateway: StripeSdkGateway) =>
+        gateway.createCheckoutSession({
+          customerId: 'cus_gone',
+          priceId: 'price_pro',
+          userId: 'u-1',
+          successUrl: 'https://dash.example/s',
+          cancelUrl: 'https://dash.example/c',
+        }),
+    ],
+    [
+      'the Portal',
+      (gateway: StripeSdkGateway) =>
+        gateway.createPortalSession({
+          customerId: 'cus_gone',
+          returnUrl: 'https://dash.example/b',
+        }),
+    ],
+    [
+      'the list',
+      (gateway: StripeSdkGateway) => gateway.listSubscriptions('cus_gone'),
+    ],
+  ])(
+    'reports a customer Stripe no longer has, from %s',
+    async (_name, call) => {
+      const { gateway } = recording(noSuchCustomer(), 404);
+      const failed = await call(gateway).catch((error: unknown) => error);
+
+      expect(failed).toBeInstanceOf(StripeCustomerMissingError);
+      expect(failed).toMatchObject({ customerId: 'cus_gone' });
+    },
+  );
+
+  it('passes on anything else missing as Stripe reported it', async () => {
+    const { gateway } = recording(noSuchCustomer('line_items[0][price]'), 404);
+    const failed = await gateway
+      .createCheckoutSession({
+        customerId: 'cus_1',
+        priceId: 'price_gone',
+        userId: 'u-1',
+        successUrl: 'https://dash.example/s',
+        cancelUrl: 'https://dash.example/c',
+      })
+      .catch((error: unknown) => error);
+
+    expect(failed).toBeInstanceOf(Stripe.errors.StripeInvalidRequestError);
+    expect(failed).not.toBeInstanceOf(StripeCustomerMissingError);
   });
 
   it('opens Checkout for one Pro subscription, as the customer', async () => {

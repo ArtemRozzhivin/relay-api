@@ -20,7 +20,34 @@ export const STRIPE_TRANSACTION_TIMEOUT_MS = 2 * STRIPE_REQUEST_TIMEOUT_MS;
 export interface CustomerInput {
   userId: string;
   email: string;
+  /**
+   * The account's customer that Stripe no longer has, when this one replaces
+   * it (BILLING_SPEC B4.1).
+   */
+  replacing?: string;
 }
+
+/**
+ * Stripe has no customer by this id: deleted in its dashboard, or with the
+ * sandbox's test data. The account's stored customer is stale; the caller
+ * forgets it rather than retrying.
+ */
+export class StripeCustomerMissingError extends Error {
+  constructor(readonly customerId: string) {
+    super(`Stripe has no customer ${customerId}`);
+    this.name = 'StripeCustomerMissingError';
+  }
+}
+
+// How Stripe answers a request naming a customer it does not have: the same
+// for Checkout, the Portal and the subscriptions list, as asked of the
+// sandbox on 2026-12-14.
+const missingCustomer = (error: unknown, customerId: string) =>
+  error instanceof Stripe.errors.StripeInvalidRequestError &&
+  error.code === 'resource_missing' &&
+  error.param === 'customer'
+    ? new StripeCustomerMissingError(customerId)
+    : error;
 
 /** What {@link StripeGateway.createCheckoutSession} makes a page from. */
 export interface CheckoutInput {
@@ -59,19 +86,31 @@ export interface StripeSubscription {
 export interface StripeGateway {
   /**
    * Makes the account's customer. Idempotent for a day on the account's id,
-   * so a request repeated after a timeout makes no second customer.
+   * so a request repeated after a timeout makes no second customer; one that
+   * replaces a missing customer is idempotent on that customer's id too,
+   * since Stripe may answer the account's own key with the missing one for
+   * the rest of that day.
    *
    * @returns the customer's id, `cus_…`.
    */
   createCustomer(input: CustomerInput): Promise<string>;
 
-  /** @returns the URL of a Checkout page subscribing the customer to `priceId`. */
+  /**
+   * @returns the URL of a Checkout page subscribing the customer to `priceId`.
+   * @throws StripeCustomerMissingError when Stripe has no such customer.
+   */
   createCheckoutSession(input: CheckoutInput): Promise<string>;
 
-  /** @returns the URL of a Customer Portal page for the customer. */
+  /**
+   * @returns the URL of a Customer Portal page for the customer.
+   * @throws StripeCustomerMissingError when Stripe has no such customer.
+   */
   createPortalSession(input: PortalInput): Promise<string>;
 
-  /** @returns every subscription the customer has, ended ones included. */
+  /**
+   * @returns every subscription the customer has, ended ones included.
+   * @throws StripeCustomerMissingError when Stripe has no such customer.
+   */
   listSubscriptions(customerId: string): Promise<StripeSubscription[]>;
 }
 
@@ -93,24 +132,33 @@ export class StripeSdkGateway implements StripeGateway {
     });
   }
 
-  async createCustomer({ userId, email }: CustomerInput) {
+  async createCustomer({ userId, email, replacing }: CustomerInput) {
     const customer = await this.stripe.customers.create(
       { email, metadata: { userId } },
-      { idempotencyKey: `relay-customer:${userId}` },
+      {
+        idempotencyKey:
+          replacing === undefined
+            ? `relay-customer:${userId}`
+            : `relay-customer:${userId}:replacing:${replacing}`,
+      },
     );
 
     return customer.id;
   }
 
   async createCheckoutSession(input: CheckoutInput) {
-    const session = await this.stripe.checkout.sessions.create({
-      mode: 'subscription',
-      customer: input.customerId,
-      line_items: [{ price: input.priceId, quantity: 1 }],
-      client_reference_id: input.userId,
-      success_url: input.successUrl,
-      cancel_url: input.cancelUrl,
-    });
+    const session = await this.stripe.checkout.sessions
+      .create({
+        mode: 'subscription',
+        customer: input.customerId,
+        line_items: [{ price: input.priceId, quantity: 1 }],
+        client_reference_id: input.userId,
+        success_url: input.successUrl,
+        cancel_url: input.cancelUrl,
+      })
+      .catch((error: unknown) => {
+        throw missingCustomer(error, input.customerId);
+      });
 
     // Null only for an embedded or custom UI, which this never asks for.
     if (session.url === null) {
@@ -121,10 +169,11 @@ export class StripeSdkGateway implements StripeGateway {
   }
 
   async createPortalSession(input: PortalInput) {
-    const session = await this.stripe.billingPortal.sessions.create({
-      customer: input.customerId,
-      return_url: input.returnUrl,
-    });
+    const session = await this.stripe.billingPortal.sessions
+      .create({ customer: input.customerId, return_url: input.returnUrl })
+      .catch((error: unknown) => {
+        throw missingCustomer(error, input.customerId);
+      });
 
     return session.url;
   }
@@ -132,11 +181,11 @@ export class StripeSdkGateway implements StripeGateway {
   async listSubscriptions(customerId: string) {
     // One page of Stripe's largest size. A customer has one subscription,
     // two if they paid in two tabs (B4.1): never a hundred.
-    const { data } = await this.stripe.subscriptions.list({
-      customer: customerId,
-      status: 'all',
-      limit: 100,
-    });
+    const { data } = await this.stripe.subscriptions
+      .list({ customer: customerId, status: 'all', limit: 100 })
+      .catch((error: unknown) => {
+        throw missingCustomer(error, customerId);
+      });
 
     return data.map((subscription): StripeSubscription => ({
       id: subscription.id,

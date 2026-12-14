@@ -26,7 +26,7 @@ export class BillingController {
   @ApiOperation({
     summary: "A link to Stripe's page to subscribe to Pro",
     description:
-      'The account becomes Pro when Stripe confirms the payment to Relay, not when the browser comes back: poll `GET /billing` for a few seconds after. 409 `ALREADY_SUBSCRIBED` on Pro; 503 `BILLING_DISABLED` on a server without Stripe.',
+      'The account becomes Pro when Stripe confirms the payment to Relay, not when the browser comes back: poll `GET /billing` for a few seconds after. 409 `ALREADY_SUBSCRIBED` on Pro, or when Stripe already holds a Pro payment Relay has not synced yet; 503 `BILLING_DISABLED` on a server without Stripe.',
   })
   @ApiData(HttpStatus.OK, stripeLinkView, 'Send the browser there')
   // Each call can make a Checkout session at Stripe; a person clicks a few.
@@ -41,7 +41,7 @@ export class BillingController {
     summary:
       "A link to Stripe's page to cancel, change the card or read invoices",
     description:
-      '409 `NO_SUBSCRIPTION` for an account that never opened checkout; 503 `BILLING_DISABLED` on a server without Stripe.',
+      '409 `NO_SUBSCRIPTION` for an account that never opened checkout, or whose customer Stripe no longer has (the account is then on Free); 503 `BILLING_DISABLED` on a server without Stripe.',
   })
   @ApiData(HttpStatus.OK, stripeLinkView, 'Send the browser there')
   @RateLimit(20, hours(1))

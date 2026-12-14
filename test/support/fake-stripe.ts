@@ -2,12 +2,13 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import Stripe from 'stripe';
 import { vi } from 'vitest';
-import type {
-  CheckoutInput,
-  CustomerInput,
-  PortalInput,
-  StripeGateway,
-  StripeSubscription,
+import {
+  StripeCustomerMissingError,
+  type CheckoutInput,
+  type CustomerInput,
+  type PortalInput,
+  type StripeGateway,
+  type StripeSubscription,
 } from '../../src/billing/stripe.gateway.js';
 
 export const PRO_PRICE = 'price_test_pro';
@@ -86,14 +87,17 @@ export const signed = (
  * subscriptions are whatever a test sets.
  */
 export class FakeStripe implements StripeGateway {
-  readonly customers: { id: string; userId: string; email: string }[] = [];
+  readonly customers: ({ id: string } & CustomerInput)[] = [];
   readonly checkouts: CheckoutInput[] = [];
   readonly portals: PortalInput[] = [];
 
   /** Each customer's subscriptions, as Stripe would list them. */
   readonly subscriptions = new Map<string, StripeSubscription[]>();
 
-  /** The customers listed, in order: one per sync that reached Stripe. */
+  /**
+   * The customers listed, in order: one per sync that reached Stripe, and
+   * one per checkout of an account that has a customer.
+   */
   readonly listed: string[] = [];
 
   /** How long making a customer takes, for a test of two requests at once. */
@@ -104,6 +108,21 @@ export class FakeStripe implements StripeGateway {
 
   /** Set: listing fails with it, as when Stripe cannot be reached. */
   listError: Error | null = null;
+
+  /**
+   * Customers Stripe no longer has, as after the sandbox's test data was
+   * deleted: a request naming one fails as the gateway reports Stripe's
+   * answer.
+   */
+  readonly deleted = new Set<string>();
+
+  /**
+   * What a request naming a deleted customer fails with. Replaced by
+   * {@link startAppWithStripe} with the app's own copy of the class: the
+   * app's modules are loaded afresh, and `instanceof` tells the copies apart.
+   */
+  missingCustomer = (customerId: string): Error =>
+    new StripeCustomerMissingError(customerId);
 
   async createCustomer(input: CustomerInput) {
     await sleep(this.customerDelayMs);
@@ -116,12 +135,14 @@ export class FakeStripe implements StripeGateway {
   }
 
   async createCheckoutSession(input: CheckoutInput) {
+    this.refuseDeleted(input.customerId);
     this.checkouts.push(input);
 
     return `https://checkout.stripe.test/c/${input.customerId}`;
   }
 
   async createPortalSession(input: PortalInput) {
+    this.refuseDeleted(input.customerId);
     this.portals.push(input);
 
     return `https://billing.stripe.test/p/${input.customerId}`;
@@ -129,6 +150,7 @@ export class FakeStripe implements StripeGateway {
 
   async listSubscriptions(customerId: string) {
     this.listed.push(customerId);
+    this.refuseDeleted(customerId);
 
     if (this.listError !== null) {
       throw this.listError;
@@ -143,7 +165,13 @@ export class FakeStripe implements StripeGateway {
     return answer;
   }
 
-  /** How many syncs reached Stripe for `customerId`. */
+  private refuseDeleted(customerId: string) {
+    if (this.deleted.has(customerId)) {
+      throw this.missingCustomer(customerId);
+    }
+  }
+
+  /** How many times Stripe was asked for `customerId`'s subscriptions. */
   listings(customerId: string) {
     return this.listed.filter((listed) => listed === customerId).length;
   }
@@ -161,9 +189,12 @@ export const startAppWithStripe = async (stripe: FakeStripe) => {
   vi.resetModules();
 
   const { startApp } = await import('./http.js');
-  const { STRIPE_GATEWAY } =
+  const { STRIPE_GATEWAY, StripeCustomerMissingError } =
     await import('../../src/billing/stripe.gateway.js');
   const { PrismaService } = await import('../../src/prisma/prisma.service.js');
+  stripe.missingCustomer = (customerId) =>
+    new StripeCustomerMissingError(customerId);
+
   const started = await startApp((builder) =>
     builder.overrideProvider(STRIPE_GATEWAY).useValue(stripe),
   );

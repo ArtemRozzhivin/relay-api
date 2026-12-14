@@ -7,6 +7,7 @@ import {
 } from './enrichment-prompt.js';
 import {
   LlmRateLimitError,
+  LlmTimeoutError,
   type LlmProvider,
   type LlmReply,
   type LlmRequest,
@@ -47,16 +48,28 @@ export interface ClaudeLlmOptions {
   model: ClaudeModel;
   /** Replaces the network, for the tests. */
   fetch?: typeof fetch;
+  /** How long a request may wait for its reply; shorter for the tests. */
+  timeoutMs?: number;
 }
+
+// The most a request about `sent` could cost: every byte sent read as a token,
+// since a token is at least one byte, which more than covers the few tokens
+// the API adds around them; and every token the reply was allowed.
+const worstCaseOf = (sent: string[]) => ({
+  tokensIn: sent.reduce((bytes, text) => bytes + Buffer.byteLength(text), 0),
+  tokensOut: MAX_TOKENS,
+});
 
 /**
  * Asks a Claude model for each product's category and tags (§6.3d). The
  * reply's shape is constrained by a JSON schema, and the text comes back as it
  * was sent: the caller checks it, as it checks every provider's.
  *
- * @throws LlmRateLimitError on a 429 with a `Retry-After`. Anything else the
- * API answers — a 429 without one, a 5xx, a timeout, a key it refuses — is
- * thrown as the SDK's error, which fails the attempt.
+ * @throws LlmRateLimitError on a 429 with a `Retry-After`.
+ * @throws LlmTimeoutError when no reply came in time, with the most the
+ * request could have cost. Anything else the API answers — a 429 without a
+ * `Retry-After`, a 5xx, a key it refuses — is thrown as the SDK's error, which
+ * fails the attempt.
  */
 export class ClaudeLlmProvider implements LlmProvider {
   readonly price: ModelPrice;
@@ -65,8 +78,16 @@ export class ClaudeLlmProvider implements LlmProvider {
 
   private readonly model: ClaudeModel;
 
-  constructor({ apiKey, model, fetch }: ClaudeLlmOptions) {
+  private readonly timeoutMs: number;
+
+  constructor({
+    apiKey,
+    model,
+    fetch,
+    timeoutMs = REQUEST_TIMEOUT_MS,
+  }: ClaudeLlmOptions) {
     this.model = model;
+    this.timeoutMs = timeoutMs;
     this.price = CLAUDE_MODELS[model].price;
     // No retries of its own: a 429 must reach the queue, which pauses every
     // worker for it, and any other failure is the job's attempt to retry,
@@ -74,12 +95,13 @@ export class ClaudeLlmProvider implements LlmProvider {
     this.client = new Anthropic({
       apiKey,
       maxRetries: 0,
-      timeout: REQUEST_TIMEOUT_MS,
+      timeout: timeoutMs,
       ...(fetch === undefined ? {} : { fetch }),
     });
   }
 
   async enrich(request: LlmRequest): Promise<LlmReply> {
+    const content = enrichmentMessage(request);
     let message: Anthropic.Beta.BetaMessage;
 
     try {
@@ -87,7 +109,7 @@ export class ClaudeLlmProvider implements LlmProvider {
         model: this.model,
         max_tokens: MAX_TOKENS,
         system: ENRICHMENT_INSTRUCTIONS,
-        messages: [{ role: 'user', content: enrichmentMessage(request) }],
+        messages: [{ role: 'user', content }],
         output_config: {
           // Picking one of twelve categories needs little thought.
           effort: 'low',
@@ -100,6 +122,17 @@ export class ClaudeLlmProvider implements LlmProvider {
           : {}),
       });
     } catch (error) {
+      if (error instanceof Anthropic.APIConnectionTimeoutError) {
+        throw new LlmTimeoutError(
+          worstCaseOf([
+            ENRICHMENT_INSTRUCTIONS,
+            content,
+            JSON.stringify(REPLY_SCHEMA),
+          ]),
+          this.timeoutMs,
+        );
+      }
+
       const waitMs = retryAfterMs(error);
 
       throw waitMs === undefined ? error : new LlmRateLimitError(waitMs);

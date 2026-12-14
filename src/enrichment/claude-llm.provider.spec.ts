@@ -3,7 +3,11 @@ import Anthropic from '@anthropic-ai/sdk';
 import { ClaudeLlmProvider } from './claude-llm.provider.js';
 import type { ClaudeModel } from './claude-models.js';
 import { ENRICHMENT_INSTRUCTIONS, REPLY_SCHEMA } from './enrichment-prompt.js';
-import { LlmRateLimitError, type LlmRequest } from './llm-provider.js';
+import {
+  LlmRateLimitError,
+  LlmTimeoutError,
+  type LlmRequest,
+} from './llm-provider.js';
 import { CATEGORIES } from './taxonomy.js';
 
 const MUG = { sku: 'MUG-1', name: 'Blue mug', description: 'Stoneware' };
@@ -185,6 +189,41 @@ describe('ClaudeLlmProvider', () => {
 
     await expect(ask(provider)).rejects.toBeInstanceOf(Anthropic.APIError);
     expect(sent).toHaveLength(1);
+  });
+
+  // The request may be answered, and billed, after the provider stopped
+  // waiting: the error carries the most it could have cost.
+  it('reports a request that timed out with the most it could have cost', async () => {
+    const provider = new ClaudeLlmProvider({
+      apiKey: 'test-key',
+      model: 'claude-sonnet-5-5',
+      timeoutMs: 50,
+      // Never answers: it only gives up when the SDK's timeout aborts it.
+      fetch: (_input, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () =>
+            reject(new DOMException('aborted', 'AbortError')),
+          );
+        }),
+    });
+
+    const failed = await ask(provider).catch((error: unknown) => error);
+    const sent = [
+      ENRICHMENT_INSTRUCTIONS,
+      `Products:\n${JSON.stringify([MUG])}`,
+      JSON.stringify(REPLY_SCHEMA),
+    ];
+
+    expect(failed).toBeInstanceOf(LlmTimeoutError);
+    expect(failed).toMatchObject({
+      worstCase: {
+        tokensIn: sent.reduce(
+          (bytes, text) => bytes + Buffer.byteLength(text),
+          0,
+        ),
+        tokensOut: 16_000,
+      },
+    });
   });
 
   it.each([

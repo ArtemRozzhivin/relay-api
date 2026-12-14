@@ -14,6 +14,7 @@ import {
   PRO_PRICE,
   RETURN_URL,
   startAppWithStripe,
+  subscription,
 } from '../support/fake-stripe.js';
 
 // The owner's side of billing over HTTP (BILLING_SPEC B4.1, B4.2, B7), with a
@@ -211,6 +212,58 @@ describe('billing over HTTP', () => {
       expect(stripe.checkouts).toHaveLength(before);
       expect(await customerOf(userId)).toBeNull();
     });
+
+    // Paid, and back on the dashboard before Stripe's webhook: Relay's row
+    // still says Free, and a second Checkout would sell a second Pro.
+    it('refuses a checkout once Stripe holds a payment the webhook has not brought in', async () => {
+      const { token, userId } = await register('paid');
+
+      await as(token).checkout().expect(200);
+      const customerId = (await customerOf(userId))!;
+      const before = stripe.checkouts.length;
+
+      stripe.subscriptions.set(customerId, [subscription()]);
+      const { body } = await as(token).checkout().expect(409);
+
+      expect(body.error).toMatchObject({
+        code: 'ALREADY_SUBSCRIBED',
+        message: expect.stringMatching(/^Stripe already holds/),
+      });
+      expect(stripe.checkouts).toHaveLength(before);
+    });
+
+    it('lets an account whose subscription ended subscribe again', async () => {
+      const { token, userId } = await register('ended');
+
+      await as(token).checkout().expect(200);
+      stripe.subscriptions.set((await customerOf(userId))!, [
+        subscription({ status: 'canceled' }),
+      ]);
+
+      await as(token).checkout().expect(200);
+    });
+
+    // The sandbox's test data deleted: without this, the account could not
+    // subscribe again until someone edited the database.
+    it('replaces a customer Stripe no longer has, and opens checkout as the new one', async () => {
+      const { token, userId, email } = await register('replaced');
+
+      await as(token).checkout().expect(200);
+      const gone = (await customerOf(userId))!;
+
+      stripe.deleted.add(gone);
+      const { body } = await as(token).checkout().expect(200);
+      const customerId = await customerOf(userId);
+
+      expect(customerId).not.toBe(gone);
+      expect(stripe.customers.filter((c) => c.userId === userId)).toEqual([
+        { id: gone, userId, email },
+        { id: customerId, userId, email, replacing: gone },
+      ]);
+      expect(body.data.url).toBe(
+        `https://checkout.stripe.test/c/${customerId}`,
+      );
+    });
   });
 
   describe('POST /billing/portal', () => {
@@ -234,6 +287,29 @@ describe('billing over HTTP', () => {
       const { body } = await as(token).portal().expect(409);
 
       expect(body.error.code).toBe('NO_SUBSCRIPTION');
+    });
+
+    // Stripe has no customer, so no subscription either: the account is left
+    // as a sync would leave it, on Free, and can subscribe anew.
+    it('forgets a customer Stripe no longer has, and the Pro it held', async () => {
+      const { token, userId } = await register('forgotten');
+
+      await as(token).checkout().expect(200);
+      await putOnPlan(prisma, userId, 'PRO');
+      stripe.deleted.add((await customerOf(userId))!);
+
+      const { body } = await as(token).portal().expect(409);
+
+      expect(body.error).toMatchObject({
+        code: 'NO_SUBSCRIPTION',
+        message: expect.stringMatching(/^Stripe no longer has this account/),
+      });
+      expect(await customerOf(userId)).toBeNull();
+      expect((await as(token).overview().expect(200)).body.data).toMatchObject({
+        plan: 'FREE',
+        subscription: null,
+      });
+      await as(token).checkout().expect(200);
     });
   });
 

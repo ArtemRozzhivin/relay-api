@@ -309,8 +309,10 @@ export class AlreadySubscribedError extends AppError {
   readonly kind = 'CONFLICT' as const;
   readonly code = 'ALREADY_SUBSCRIBED';
 
-  constructor() {
-    super('The account is already on Pro; manage it from the billing portal');
+  constructor(
+    message = 'The account is already on Pro; manage it from the billing portal',
+  ) {
+    super(message);
   }
 }
 
@@ -318,7 +320,9 @@ export class NoSubscriptionError extends AppError {
   readonly kind = 'CONFLICT' as const;
   readonly code = 'NO_SUBSCRIPTION';
 
-  constructor() {
-    super('The account has never subscribed, so there is nothing to manage');
+  constructor(
+    message = 'The account has never subscribed, so there is nothing to manage',
+  ) {
+    super(message);
   }
 }

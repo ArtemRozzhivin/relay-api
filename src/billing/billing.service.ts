@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { lockAccount } from '../prisma/account-lock.js';
 import {
@@ -9,11 +9,15 @@ import {
 import { EntitlementsService } from './entitlements.service.js';
 import { AiAllowanceService } from './ai-allowance.service.js';
 import { monthOf } from './periods.js';
-import { STRIPE_TRANSACTION_TIMEOUT_MS } from './stripe.gateway.js';
+import {
+  STRIPE_TRANSACTION_TIMEOUT_MS,
+  StripeCustomerMissingError,
+} from './stripe.gateway.js';
 import {
   BILLING_API_SETTINGS,
   type BillingApiSettings,
 } from './billing-settings.js';
+import { planOfSubscription } from './subscription-plan.js';
 
 /**
  * The account owner's side of billing, over HTTP (BILLING_SPEC B4.1, B4.2,
@@ -23,6 +27,8 @@ import {
  */
 @Injectable()
 export class BillingService {
+  private readonly logger = new Logger(BillingService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly entitlements: EntitlementsService,
@@ -75,11 +81,81 @@ export class BillingService {
    * two requests at once make one. Grants nothing: the account becomes Pro
    * when Stripe says so, through the webhook.
    *
+   * A customer Stripe no longer has is forgotten and replaced, once: the
+   * sandbox's test data deleted would otherwise leave the account unable to
+   * subscribe.
+   *
    * @throws BillingDisabledError (503) while billing is off.
-   * @throws AlreadySubscribedError (409) when the account is on Pro.
+   * @throws AlreadySubscribedError (409) when the account is on Pro, or
+   * Stripe already holds a Pro subscription the webhook has not brought in.
    */
   async checkout(userId: string) {
-    const { stripe, proPriceId } = this.enabled();
+    const billing = this.enabled();
+
+    try {
+      return await this.openCheckout(userId, billing);
+    } catch (error) {
+      if (!(error instanceof StripeCustomerMissingError)) {
+        throw error;
+      }
+
+      await this.forgetCustomer(userId, error.customerId);
+
+      return this.openCheckout(userId, billing, error.customerId);
+    }
+  }
+
+  /**
+   * A Customer Portal page, where the owner cancels, changes the card and
+   * reads invoices (B4.2).
+   *
+   * @throws BillingDisabledError (503) while billing is off.
+   * @throws NoSubscriptionError (409) when the account never opened
+   * Checkout, so Stripe has no customer to show; or Stripe no longer has the
+   * account's customer, which is then forgotten, and the account on Free.
+   */
+  async portal(userId: string) {
+    const { stripe } = this.enabled();
+    const { stripeCustomerId } = await this.prisma.user.findUniqueOrThrow({
+      where: { id: userId },
+      select: { stripeCustomerId: true },
+    });
+
+    if (stripeCustomerId === null) {
+      throw new NoSubscriptionError();
+    }
+
+    try {
+      return {
+        url: await stripe.createPortalSession({
+          customerId: stripeCustomerId,
+          returnUrl: this.returnUrl('portal', 'closed'),
+        }),
+      };
+    } catch (error) {
+      if (!(error instanceof StripeCustomerMissingError)) {
+        throw error;
+      }
+
+      await this.forgetCustomer(userId, error.customerId);
+
+      throw new NoSubscriptionError(
+        'Stripe no longer has this account as a customer, so there is nothing to manage; subscribing makes it anew',
+      );
+    }
+  }
+
+  /**
+   * @param replacing the customer Stripe no longer has, when this checkout
+   * makes one in its place.
+   */
+  private async openCheckout(
+    userId: string,
+    { stripe, proPriceId }: BillingApiSettings,
+    replacing?: string,
+  ) {
+    await this.refuseIfProAtStripe(userId, stripe, proPriceId);
+
     const customerId = await this.prisma.$transaction(
       async (tx) => {
         await lockAccount(tx, userId);
@@ -97,7 +173,11 @@ export class BillingService {
           return user.stripeCustomerId;
         }
 
-        const made = await stripe.createCustomer({ userId, email: user.email });
+        const made = await stripe.createCustomer({
+          userId,
+          email: user.email,
+          ...(replacing === undefined ? {} : { replacing }),
+        });
 
         await tx.user.update({
           where: { id: userId },
@@ -122,31 +202,65 @@ export class BillingService {
     return { url };
   }
 
-  /**
-   * A Customer Portal page, where the owner cancels, changes the card and
-   * reads invoices (B4.2).
-   *
-   * @throws BillingDisabledError (503) while billing is off.
-   * @throws NoSubscriptionError (409) when the account never opened
-   * Checkout, so Stripe has no customer to show.
-   */
-  async portal(userId: string) {
-    const { stripe } = this.enabled();
+  // A payment the webhook has not brought in yet is still a subscription: a
+  // second Checkout would sell the account another (B4.1). Asked before the
+  // lock, as a read that only refuses, so no third Stripe call waits inside a
+  // transaction (TECH_SPEC §7.8); two tabs at once may both pass, which B4.1
+  // accepts.
+  private async refuseIfProAtStripe(
+    userId: string,
+    stripe: BillingApiSettings['stripe'],
+    proPriceId: string,
+  ) {
     const { stripeCustomerId } = await this.prisma.user.findUniqueOrThrow({
       where: { id: userId },
       select: { stripeCustomerId: true },
     });
 
+    // An account that never opened Checkout has nothing at Stripe to find.
     if (stripeCustomerId === null) {
-      throw new NoSubscriptionError();
+      return;
     }
 
-    return {
-      url: await stripe.createPortalSession({
-        customerId: stripeCustomerId,
-        returnUrl: this.returnUrl('portal', 'closed'),
-      }),
-    };
+    const listed = await stripe.listSubscriptions(stripeCustomerId);
+
+    if (listed.some((s) => planOfSubscription(s, proPriceId) === 'PRO')) {
+      throw new AlreadySubscribedError(
+        'Stripe already holds a Pro subscription for the account; the plan changes within seconds',
+      );
+    }
+  }
+
+  /**
+   * Forgets the account's customer, which Stripe no longer has, and the
+   * subscription Relay held of it: Stripe has none either, so the account is
+   * on Free, its keys switched to match (B5), as a sync would leave it. Only
+   * that customer: one a checkout made in its place meanwhile is kept.
+   */
+  private async forgetCustomer(userId: string, customerId: string) {
+    const forgotten = await this.prisma.$transaction(async (tx) => {
+      await lockAccount(tx, userId);
+
+      const { count } = await tx.user.updateMany({
+        where: { id: userId, stripeCustomerId: customerId },
+        data: { stripeCustomerId: null },
+      });
+
+      if (count === 0) {
+        return false;
+      }
+
+      await tx.subscription.deleteMany({ where: { userId } });
+      await this.entitlements.applyPlan(userId, tx);
+
+      return true;
+    });
+
+    if (forgotten) {
+      this.logger.warn(
+        `Stripe has no customer ${customerId}; account ${userId} forgot it, and its subscription`,
+      );
+    }
   }
 
   private enabled() {

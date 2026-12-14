@@ -62,6 +62,22 @@ export interface LlmProvider {
 }
 
 /**
+ * The provider gave up waiting for a reply. The request may still have been
+ * answered, and billed, after the wait ended: {@link worstCase} is the most
+ * it could have cost, which the caller records so the day's budget counts it
+ * (BILLING_SPEC B6). Fails the attempt like any other error.
+ */
+export class LlmTimeoutError extends Error {
+  constructor(
+    readonly worstCase: Pick<LlmReply, 'tokensIn' | 'tokensOut'>,
+    timeoutMs: number,
+  ) {
+    super(`The language model gave no reply within ${timeoutMs} ms`);
+    this.name = 'LlmTimeoutError';
+  }
+}
+
+/**
  * The provider refused a request for now: a 429. Not the job's failure; the
  * queue waits {@link retryAfterMs} and the job runs again (§6.3d).
  */

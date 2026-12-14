@@ -6,6 +6,7 @@ import { ProductsService } from '../../../products/products.service.js';
 import {
   LLM_PROVIDER,
   LlmRateLimitError,
+  LlmTimeoutError,
   estimateCostUsd,
   type EnrichmentInput,
   type LlmProvider,
@@ -211,7 +212,8 @@ export class AiEnrichJobHandler extends JobHandler<PayloadOf<'ai.enrich'>> {
    * was wrong with the reply before. Asks nothing about no products.
    *
    * @throws JobRateLimitedError when the provider is busy, or anything else
-   * the provider throws, which fails the attempt.
+   * the provider throws, which fails the attempt. A request that timed out is
+   * recorded first, at the most it could have cost.
    */
   private async ask(
     context: JobContext,
@@ -242,6 +244,16 @@ export class AiEnrichJobHandler extends JobHandler<PayloadOf<'ai.enrich'>> {
         ...(correction === undefined ? {} : { correction }),
       });
     } catch (error) {
+      // Answered and billed, it may be, after the wait was given up: counted
+      // at its worst, the day's budget holds whatever Anthropic charges (B6),
+      // and the allowance it took is not given back.
+      if (error instanceof LlmTimeoutError) {
+        await context.recordModelUsage({
+          ...error.worstCase,
+          estimatedCostUsd: estimateCostUsd(this.llm.price, error.worstCase),
+        });
+      }
+
       // A busy model pauses the queue rather than failing the attempt.
       throw error instanceof LlmRateLimitError
         ? new JobRateLimitedError(error.retryAfterMs)

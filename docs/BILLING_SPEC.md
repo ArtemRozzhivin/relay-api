@@ -90,16 +90,28 @@ it Free.
 4. The dashboard polls `GET /billing` for a few seconds after coming back. The webhook is answered
    once the sync is queued, not done, so the first poll may still say Free.
 
-`POST /billing/checkout` on an account already on Pro answers `409 ALREADY_SUBSCRIBED`. Two tabs
-opened before either paid can still make two subscriptions. The sync then keeps the newest one,
-logs a warning, and the owner refunds the other in the Stripe dashboard. Test mode makes that
-rare case free, so the code does not prevent it.
+`POST /billing/checkout` on an account already on Pro answers `409 ALREADY_SUBSCRIBED`. So does
+one whose payment Stripe holds but the webhook has not brought in yet: an account with a customer
+has its subscriptions listed from Stripe first, and any that makes Pro refuses the checkout. That
+read comes before the account's lock, not inside it (TECH_SPEC §7.8): it only refuses, and two
+tabs opened before either paid can still both pass and make two subscriptions. The sync then keeps
+the newest one, logs a warning, and the owner refunds the other in the Stripe dashboard. Test mode
+makes that rare case free, so the code does not prevent it.
+
+**A customer Stripe no longer has** — deleted in its dashboard, or with the sandbox's test data —
+answers every request naming it with `resource_missing`. Checkout then forgets it, with the
+subscription Relay held of it: Stripe has none either, so the account is on Free and its keys
+switched to match (B5), as a sync would leave it. Then it makes a customer in its place, once,
+with an idempotency key of its own (`relay-customer:<userId>:replacing:<old id>`): Stripe may
+answer the account's first key with the missing customer for the rest of that day.
 
 ### B4.2 Manage
 
 `POST /billing/portal` → `200 { url }`: a Customer Portal session for the account's customer,
 returning to `BILLING_RETURN_URL`. Cancelling, the card and invoices are the Portal's. An account
-that never opened Checkout has no customer: `409 NO_SUBSCRIPTION`.
+that never opened Checkout has no customer: `409 NO_SUBSCRIPTION`. So is one whose customer Stripe
+no longer has, which is forgotten as checkout forgets it (B4.1), leaving the account on Free and
+free to subscribe anew.
 
 ### B4.3 The webhook
 
@@ -187,6 +199,9 @@ already enriched for their current text cost nothing and are not counted (A21).
   and Free allows 100, so the most a seller can lose to the whole-batch rule is one batch.
 - What is counted is what was sent, whatever the model answered. The model was paid either way. A
   corrective request asks about products already counted, so it counts nothing.
+- **Given back only for a batch the model never answered.** An attempt counts the batch, meets a
+  busy model or a crash, and the retry finds the day's budget spent: the batch is refused, and what
+  the attempt counted is given back. A job whose usage shows a request keeps it.
 
 **The server's budget.** Before each request, the first and the corrective, `AiSpendDay` for today
 is compared with `AI_DAILY_BUDGET_USD`. At or over it, the products that request would have asked
@@ -194,6 +209,12 @@ about are concluded `FAILED`: "Relay's AI budget for today is spent; name the pr
 00:00 UTC." It is checked before the allowance, so a batch the budget refuses does not use the
 account's allowance either. The cost each request records (D.6) is added to `AiSpendDay` in the
 transaction that records it on the job.
+
+**A request that timed out** may still have been answered, and billed, after the worker stopped
+waiting for it at 60 s. It is recorded at the most it could have cost: every byte sent read as a
+token, which more than covers what the API adds around them, and the reply's whole `max_tokens`,
+16 000. At Sonnet's price that is up to about $0.25, some twenty batches' worth, and it keeps the budget a
+ceiling whatever Anthropic charges for the request. The job's tokens show that estimate.
 
 The check is a read, not a reservation. Requests already in flight finish and are paid, so the day
 can end over the budget by what the AI queue has in flight. At about $0.013 a batch that is cents.
