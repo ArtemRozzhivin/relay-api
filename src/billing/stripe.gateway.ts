@@ -3,6 +3,40 @@ import Stripe from 'stripe';
 /** The injection token for the {@link StripeGateway}, `null` while billing is off. */
 export const STRIPE_GATEWAY = Symbol('STRIPE_GATEWAY');
 
+/**
+ * How long a request waits for Stripe. Short: two of them wait inside a
+ * transaction holding the account's lock (TECH_SPEC §7.8).
+ */
+export const STRIPE_REQUEST_TIMEOUT_MS = 5_000;
+
+/**
+ * The timeout of a transaction that makes one Stripe request: twice the
+ * request's, since Prisma's default of 5 s for the whole transaction would cut
+ * a slow request off.
+ */
+export const STRIPE_TRANSACTION_TIMEOUT_MS = 2 * STRIPE_REQUEST_TIMEOUT_MS;
+
+/** What {@link StripeGateway.createCustomer} makes a customer from. */
+export interface CustomerInput {
+  userId: string;
+  email: string;
+}
+
+/** What {@link StripeGateway.createCheckoutSession} makes a page from. */
+export interface CheckoutInput {
+  customerId: string;
+  priceId: string;
+  userId: string;
+  successUrl: string;
+  cancelUrl: string;
+}
+
+/** What {@link StripeGateway.createPortalSession} makes a page from. */
+export interface PortalInput {
+  customerId: string;
+  returnUrl: string;
+}
+
 /** A customer's subscription, as the sync reads it (BILLING_SPEC B4.4). */
 export interface StripeSubscription {
   id: string;
@@ -29,22 +63,13 @@ export interface StripeGateway {
    *
    * @returns the customer's id, `cus_…`.
    */
-  createCustomer(input: { userId: string; email: string }): Promise<string>;
+  createCustomer(input: CustomerInput): Promise<string>;
 
   /** @returns the URL of a Checkout page subscribing the customer to `priceId`. */
-  createCheckoutSession(input: {
-    customerId: string;
-    priceId: string;
-    userId: string;
-    successUrl: string;
-    cancelUrl: string;
-  }): Promise<string>;
+  createCheckoutSession(input: CheckoutInput): Promise<string>;
 
   /** @returns the URL of a Customer Portal page for the customer. */
-  createPortalSession(input: {
-    customerId: string;
-    returnUrl: string;
-  }): Promise<string>;
+  createPortalSession(input: PortalInput): Promise<string>;
 
   /** @returns every subscription the customer has, ended ones included. */
   listSubscriptions(customerId: string): Promise<StripeSubscription[]>;
@@ -60,16 +85,15 @@ export class StripeSdkGateway implements StripeGateway {
    */
   constructor(secretKey: string, httpClient?: Stripe.HttpClient) {
     this.stripe = new Stripe(secretKey, {
-      // A request waits for Stripe inside a transaction holding the
-      // account's lock (B4.4), so it may not wait long. No retries of the
-      // SDK's own: the caller's retry is the retry.
-      timeout: 5_000,
+      // No retries of the SDK's own: the caller's retry is the retry, and a
+      // retry inside the account's lock would hold it twice as long.
+      timeout: STRIPE_REQUEST_TIMEOUT_MS,
       maxNetworkRetries: 0,
       ...(httpClient === undefined ? {} : { httpClient }),
     });
   }
 
-  async createCustomer({ userId, email }: { userId: string; email: string }) {
+  async createCustomer({ userId, email }: CustomerInput) {
     const customer = await this.stripe.customers.create(
       { email, metadata: { userId } },
       { idempotencyKey: `relay-customer:${userId}` },
@@ -78,13 +102,7 @@ export class StripeSdkGateway implements StripeGateway {
     return customer.id;
   }
 
-  async createCheckoutSession(input: {
-    customerId: string;
-    priceId: string;
-    userId: string;
-    successUrl: string;
-    cancelUrl: string;
-  }) {
+  async createCheckoutSession(input: CheckoutInput) {
     const session = await this.stripe.checkout.sessions.create({
       mode: 'subscription',
       customer: input.customerId,
@@ -102,7 +120,7 @@ export class StripeSdkGateway implements StripeGateway {
     return session.url;
   }
 
-  async createPortalSession(input: { customerId: string; returnUrl: string }) {
+  async createPortalSession(input: PortalInput) {
     const session = await this.stripe.billingPortal.sessions.create({
       customer: input.customerId,
       return_url: input.returnUrl,

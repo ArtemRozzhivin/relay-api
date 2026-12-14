@@ -1,10 +1,8 @@
-import { Injectable, Logger } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
+import { Inject, Injectable, Logger } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import type { Queue } from 'bullmq';
 import Stripe from 'stripe';
 import { PrismaService } from '../prisma/prisma.service.js';
-import type { ApiEnv } from '../config/env.schema.js';
 import {
   BillingDisabledError,
   WebhookSignatureInvalidError,
@@ -14,6 +12,10 @@ import {
   billingJobOptions,
   type BillingMessage,
 } from './billing-queue.js';
+import {
+  BILLING_API_SETTINGS,
+  type BillingApiSettings,
+} from './billing-settings.js';
 
 // The events that can change a plan (BILLING_SPEC B4.3). Stripe's endpoint is
 // set to send only these; anything else is answered and forgotten.
@@ -53,7 +55,8 @@ export class BillingWebhookService {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly config: ConfigService<ApiEnv, true>,
+    @Inject(BILLING_API_SETTINGS)
+    private readonly billing: BillingApiSettings | null,
     @InjectQueue(BILLING_QUEUE) private readonly queue: Queue<BillingMessage>,
   ) {}
 
@@ -73,15 +76,11 @@ export class BillingWebhookService {
     rawBody: Buffer | undefined,
     signature: string | undefined,
   ): Promise<WebhookOutcome> {
-    const secret = this.config.get('STRIPE_SECRET_KEY', { infer: true })
-      ? this.config.get('STRIPE_WEBHOOK_SECRET', { infer: true })
-      : undefined;
-
-    if (secret === undefined) {
+    if (this.billing === null) {
       throw new BillingDisabledError();
     }
 
-    const event = this.verified(rawBody, signature, secret);
+    const event = this.verified(rawBody, signature, this.billing.webhookSecret);
 
     if (!PLAN_EVENTS.has(event.type)) {
       return 'ignored';

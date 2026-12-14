@@ -4,12 +4,13 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { lockAccount } from '../prisma/account-lock.js';
 import {
-  ApiKeyDisabledError,
+  ApiKeySwitchedOffError,
   ApiKeyNotFoundError,
   ApiKeysDisabledError,
   TooManyApiKeysError,
 } from '../common/errors/app-error.js';
 import { EntitlementsService } from '../billing/entitlements.service.js';
+import { PLAN_NAMES } from '../billing/plans.js';
 import type { ApiEnv } from '../config/env.schema.js';
 import { toPage } from '../common/pagination/cursor.js';
 import { hashApiKey, mintApiKey } from './api-key-secret.js';
@@ -81,7 +82,7 @@ export class ApiKeysService {
       });
 
       if (switchedOn >= limit) {
-        throw new TooManyApiKeysError(limit, plan);
+        throw new TooManyApiKeysError(limit, PLAN_NAMES[plan]);
       }
 
       return tx.apiKey.create({
@@ -100,7 +101,7 @@ export class ApiKeysService {
    * without a restart (A25).
    *
    * @throws ApiKeysDisabledError (403) while the operator has keys turned off.
-   * @throws ApiKeyDisabledError (403) when the account's plan switched this
+   * @throws ApiKeySwitchedOffError (403) when the account's plan switched this
    * key off (BILLING_SPEC B5): a different answer from an unknown key's, since
    * its owner can switch it back on by upgrading.
    */
@@ -126,7 +127,7 @@ export class ApiKeysService {
     }
 
     if (found.disabledAt !== null) {
-      throw new ApiKeyDisabledError();
+      throw new ApiKeySwitchedOffError();
     }
 
     this.noteUse(found.id, found.lastUsedAt);

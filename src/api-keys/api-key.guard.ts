@@ -31,6 +31,8 @@ const READS: ReadonlySet<string> = new Set(['GET', 'HEAD']);
  * @throws ApiKeyScopeMissingError (403) for a key without the scope the
  * request's method needs.
  * @throws ApiKeysDisabledError (403) while the operator has keys turned off.
+ * @throws ApiKeySwitchedOffError (403) for a key a downgrade switched off
+ * (BILLING_SPEC B5).
  */
 @Injectable()
 export class ApiKeyGuard implements CanActivate {

@@ -216,17 +216,7 @@ describe('API keys over HTTP', () => {
     // What the billing sync does when Stripe says the plan changed.
     const changePlan = (userId: string, plan: Plan) =>
       prisma.$transaction(async (tx) => {
-        await tx.subscription.upsert({
-          where: { userId },
-          create: {
-            userId,
-            stripeSubscriptionId: `sub_test_${userId}`,
-            status: plan === 'PRO' ? 'active' : 'canceled',
-            plan,
-            syncedAt: new Date(),
-          },
-          update: { plan },
-        });
+        await putOnPlan(tx, userId, plan);
 
         return app.get(EntitlementsService).applyPlan(userId, tx);
       });
@@ -298,6 +288,26 @@ describe('API keys over HTTP', () => {
       });
       await readJobs(second!.key).expect(200);
       await readJobs(third!.key).expect(401);
+    });
+
+    // Every sync applies the plan, changed or not. Ranked by age alone, the
+    // second would switch the replaced key's successor off and an old one on.
+    it('keeps the key that replaced a revoked one on through a sync of the same plan', async () => {
+      const { token, userId } = await register('replaced');
+
+      await putOnPlan(prisma, userId, 'PRO');
+      const [oldest, second] = await makeKeys(token, 3);
+
+      await changePlan(userId, 'FREE');
+      await revoke(token, oldest!.id).expect(200);
+      const [replacement] = await makeKeys(token, 1);
+
+      expect(await changePlan(userId, 'FREE')).toEqual({
+        enabled: 0,
+        disabled: 0,
+      });
+      await readJobs(replacement!.key).expect(200);
+      await readJobs(second!.key).expect(403);
     });
 
     it('changes nothing when the plan already allows every key', async () => {

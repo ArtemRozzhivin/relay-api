@@ -15,7 +15,7 @@ import {
 } from '../../../products/products.service.js';
 import { EntitlementsService } from '../../../billing/entitlements.service.js';
 import { PLAN_NAMES } from '../../../billing/plans.js';
-import type { Plan } from '../../../generated/prisma/enums.js';
+import { Plan } from '../../../generated/prisma/enums.js';
 import {
   csvRowSchema,
   describeInvalidRow,
@@ -67,6 +67,9 @@ const checkpointSchema = z.object({
   // Of `invalid`, the rows refused for the store's limit: the report looks
   // their skus up only when there are some.
   overLimit: count.default(0),
+  // The plan and limit the last refusal was made under, which the report
+  // names: the account's plan may change before the import ends.
+  refusedUnder: z.object({ plan: z.enum(Plan), limit: count }).optional(),
   invalidSamples: z.array(z.object({ line: count, reason: z.string() })),
   etag: z.string().min(1),
 });
@@ -115,6 +118,7 @@ export class ImportCsvJobHandler extends JobHandler<PayloadOf<'import.csv'>> {
     let imported = saved?.imported ?? 0;
     let invalid = saved?.invalid ?? 0;
     let overLimit = saved?.overLimit ?? 0;
+    let refusedUnder = saved?.refusedUnder;
     let invalidSamples = [...(saved?.invalidSamples ?? [])];
     let batch: ProductRow[] = [];
     // Each batched row's line in the file, for a row the store has no room for.
@@ -148,6 +152,8 @@ export class ImportCsvJobHandler extends JobHandler<PayloadOf<'import.csv'>> {
           imported: imported + written,
           invalid: invalid + refusedLines.length,
           overLimit: overLimit + refusedLines.length,
+          refusedUnder:
+            refusedLines.length > 0 ? { plan, limit } : refusedUnder,
           invalidSamples: [
             ...invalidSamples,
             ...refusedLines.map((line) => ({
@@ -169,7 +175,7 @@ export class ImportCsvJobHandler extends JobHandler<PayloadOf<'import.csv'>> {
         ),
       );
 
-      ({ imported, invalid, overLimit, invalidSamples } = totals);
+      ({ imported, invalid, overLimit, refusedUnder, invalidSamples } = totals);
       batch = [];
       lines = [];
       void context.reportProgress({ processed: rows });
@@ -263,7 +269,15 @@ export class ImportCsvJobHandler extends JobHandler<PayloadOf<'import.csv'>> {
     }
 
     if (invalid > 0) {
-      await this.writeReport(context, key, etag, overLimit > 0);
+      await this.writeReport(
+        context,
+        key,
+        etag,
+        overLimit > 0
+          ? // Absent from a checkpoint an older version wrote.
+            (refusedUnder ?? (await this.limitOf(context.userId)))
+          : undefined,
+      );
     }
 
     const result = { rows, imported, invalid, invalidSamples };
@@ -306,6 +320,12 @@ export class ImportCsvJobHandler extends JobHandler<PayloadOf<'import.csv'>> {
     return opened;
   }
 
+  private async limitOf(userId: string) {
+    const { plan, products } = await this.entitlements.limitsOf(userId);
+
+    return { plan, limit: products };
+  }
+
   // A second read of the file rather than rows collected during the import: a
   // resumed import never checked the rows before its checkpoint, and the report
   // must list those too. It reads, but writes nothing to the database, which is
@@ -313,17 +333,17 @@ export class ImportCsvJobHandler extends JobHandler<PayloadOf<'import.csv'>> {
   //
   // A row refused for the store's limit is found as the import left it: valid,
   // with no product. Its sku is looked up only when the import refused some,
-  // and the limit it names is the plan's as the report is written.
+  // and the limit it names is the one the last refusal was made under.
   private async writeReport(
     context: JobContext,
     key: string,
     etag: string,
-    refusedSome: boolean,
+    refusedUnder: { plan: Plan; limit: number } | undefined,
   ) {
     const { body } = await this.open(key, etag);
-    const { plan, products: limit } = await this.entitlements.limitsOf(
-      context.userId,
-    );
+    const refusal =
+      refusedUnder && overLimitReason(refusedUnder.plan, refusedUnder.limit);
+    const refusedSome = refusal !== undefined;
     const reportable = async (held: Held[]) => {
       const skus = held.flatMap(({ sku }) => (sku === undefined ? [] : [sku]));
       const known =
@@ -338,7 +358,8 @@ export class ImportCsvJobHandler extends JobHandler<PayloadOf<'import.csv'>> {
 
         return known.has(sku!)
           ? []
-          : [{ ...row, reason: overLimitReason(plan, limit) }];
+          : // Looked up only when the import refused some.
+            [{ ...row, reason: refusal! }];
       });
     };
 

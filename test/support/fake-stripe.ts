@@ -3,12 +3,12 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import Stripe from 'stripe';
 import { vi } from 'vitest';
 import type {
+  CheckoutInput,
+  CustomerInput,
+  PortalInput,
   StripeGateway,
   StripeSubscription,
 } from '../../src/billing/stripe.gateway.js';
-
-type CheckoutInput = Parameters<StripeGateway['createCheckoutSession']>[0];
-type PortalInput = Parameters<StripeGateway['createPortalSession']>[0];
 
 export const PRO_PRICE = 'price_test_pro';
 export const WEBHOOK_SECRET = 'whsec_test_relay';
@@ -105,7 +105,7 @@ export class FakeStripe implements StripeGateway {
   /** Set: listing fails with it, as when Stripe cannot be reached. */
   listError: Error | null = null;
 
-  async createCustomer(input: { userId: string; email: string }) {
+  async createCustomer(input: CustomerInput) {
     await sleep(this.customerDelayMs);
 
     const id = `cus_test_${randomUUID()}`;

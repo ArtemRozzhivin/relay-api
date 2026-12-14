@@ -1,11 +1,10 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { lockAccount } from '../prisma/account-lock.js';
-import type { SharedEnv } from '../config/env.schema.js';
 import { EntitlementsService } from './entitlements.service.js';
-import { STRIPE_GATEWAY, type StripeGateway } from './stripe.gateway.js';
-import { pickSubscription, planOf } from './subscription-plan.js';
+import { STRIPE_TRANSACTION_TIMEOUT_MS } from './stripe.gateway.js';
+import { BILLING_SETTINGS, type BillingSettings } from './billing-settings.js';
+import { pickSubscription, planOfSubscription } from './subscription-plan.js';
 
 /** What a sync did with its event. */
 export type SyncOutcome =
@@ -21,8 +20,7 @@ export class BillingSyncService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly entitlements: EntitlementsService,
-    private readonly config: ConfigService<SharedEnv, true>,
-    @Inject(STRIPE_GATEWAY) private readonly stripe: StripeGateway | null,
+    @Inject(BILLING_SETTINGS) private readonly billing: BillingSettings | null,
   ) {}
 
   /**
@@ -55,15 +53,14 @@ export class BillingSyncService {
       return 'already-processed';
     }
 
-    const stripe = this.stripe;
-    const proPriceId = this.config.get('STRIPE_PRICE_PRO', { infer: true });
-
     // The API took the event, so it has a key: this worker should too.
-    if (stripe === null || proPriceId === undefined) {
+    if (this.billing === null) {
       throw new Error(
         'Billing is off in this worker; set STRIPE_SECRET_KEY and STRIPE_PRICE_PRO as the API has them',
       );
     }
+
+    const { stripe, proPriceId } = this.billing;
 
     const account = await this.prisma.user.findUnique({
       where: { stripeCustomerId: event.customerId },
@@ -116,7 +113,7 @@ export class BillingSyncService {
           const row = {
             stripeSubscriptionId: chosen.id,
             status: chosen.status,
-            plan: planOf(chosen, proPriceId),
+            plan: planOfSubscription(chosen, proPriceId),
             currentPeriodEnd: chosen.currentPeriodEnd,
             cancelAtPeriodEnd: chosen.cancelAtPeriodEnd,
             syncedAt: now,
@@ -142,9 +139,8 @@ export class BillingSyncService {
 
         return 'synced';
       },
-      // One Stripe request inside, given 5 s by the SDK: Prisma's default of
-      // 5 s for the whole transaction would cut it off.
-      { timeout: 10_000 },
+      // One Stripe request inside (TECH_SPEC §7.8).
+      { timeout: STRIPE_TRANSACTION_TIMEOUT_MS },
     );
   }
 }

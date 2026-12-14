@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { StripeSubscription } from './stripe.gateway.js';
-import { pickSubscription, planOf } from './subscription-plan.js';
+import { pickSubscription, planOfSubscription } from './subscription-plan.js';
 
 const PRO = 'price_pro';
 
@@ -19,7 +19,7 @@ const subscription = (
 
 const on = (day: number) => new Date(Date.UTC(2026, 11, day));
 
-describe('planOf', () => {
+describe('planOfSubscription', () => {
   it.each([
     ['active', 'PRO'],
     ['trialing', 'PRO'],
@@ -32,12 +32,17 @@ describe('planOf', () => {
     // A status Stripe adds later is not Pro until this code says it is.
     ['some_new_status', 'FREE'],
   ])('reads %s as %s', (status, plan) => {
-    expect(planOf(subscription('sub_1', { status }), PRO)).toBe(plan);
+    expect(planOfSubscription(subscription('sub_1', { status }), PRO)).toBe(
+      plan,
+    );
   });
 
   it('reads another price as Free, whatever its status', () => {
     expect(
-      planOf(subscription('sub_1', { priceIds: ['price_other'] }), PRO),
+      planOfSubscription(
+        subscription('sub_1', { priceIds: ['price_other'] }),
+        PRO,
+      ),
     ).toBe('FREE');
   });
 });

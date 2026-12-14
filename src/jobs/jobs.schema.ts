@@ -113,25 +113,31 @@ const anySubmittedJob = z.discriminatedUnion('type', [
 
 export type SubmitJobInput = z.infer<typeof anySubmittedJob>;
 
-/**
- * Whether the API takes MOCK and CHARGE (`TEST_JOB_TYPES`, §6.2). Read as
- * this module loads, because the schema below is handed to a decorator, which
- * runs at import, before ConfigModule has started; each entry point loads
- * .env first (load-env.ts). Parsed by the env schema, so it reads the value
- * as ConfigModule then checks it.
- */
-export const TEST_JOB_TYPES = sharedEnvSchema.shape.TEST_JOB_TYPES.parse(
+// Whether the API takes MOCK and CHARGE (`TEST_JOB_TYPES`, §2, §11). Read as
+// this module loads, because the schema below is handed to a decorator, which
+// runs at import, before ConfigModule has started; each entry point loads .env
+// first (load-env.ts). Parsed by the env schema, so it reads the value as
+// ConfigModule then checks it.
+const TEST_JOB_TYPES = sharedEnvSchema.shape.TEST_JOB_TYPES.parse(
   process.env.TEST_JOB_TYPES,
 );
+
+type SubmittableJob = (typeof testJobs)[number] | (typeof productJobs)[number];
+
+// The types this API takes. Both lists below are drawn from it, so they cannot
+// disagree about whether the test types are on.
+const submittable: readonly [SubmittableJob, ...SubmittableJob[]] =
+  TEST_JOB_TYPES ? [...testJobs, ...productJobs] : productJobs;
 
 /**
  * What `POST /jobs` validates its body with, and `/docs` describes: the
  * product's types, and the test types only where `TEST_JOB_TYPES` is on.
  * Off, a MOCK is refused as any unknown type is, with a `400`.
  */
-export const submitJobSchema: z.ZodType<SubmitJobInput> = TEST_JOB_TYPES
-  ? anySubmittedJob
-  : z.discriminatedUnion('type', [...productJobs]);
+export const submitJobSchema: z.ZodType<SubmitJobInput> = z.discriminatedUnion(
+  'type',
+  submittable,
+);
 
 // A job only the server writes: a pipeline's summary, written by the
 // transaction that finishes its last job (§6.3e). Outside the submit union, so
@@ -150,8 +156,7 @@ export type PayloadOf<T extends JobType> = T extends SubmittedJobType
 // in exactly one place, so the list cannot drift from what submit() accepts.
 // The filters and the metrics read it, so off, the test types are in neither.
 export const JOB_TYPES: readonly JobType[] = [
-  ...(TEST_JOB_TYPES ? testJobs.map((option) => option.shape.type.value) : []),
-  ...productJobs.map((option) => option.shape.type.value),
+  ...submittable.map((option) => option.shape.type.value),
   'pipeline.finalize',
 ];
 

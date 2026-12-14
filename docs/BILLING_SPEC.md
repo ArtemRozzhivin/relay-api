@@ -114,14 +114,14 @@ the address, is what admits it.
    `customer.subscription.{created,updated,deleted,paused,resumed}`. Any other type answers `200`
    and is not stored. The endpoint in Stripe is set to send only these.
 3. **Stored once.** `INSERT … ON CONFLICT (eventId) DO NOTHING`, then the row is read back.
-4. **Queued while unprocessed.** If the row has no `processedAt`, a job goes on Relay's `billing`
-   queue with the row's id as its BullMQ job id. A second delivery of the same event finds the job
+4. **Queued while unprocessed.** If the row has no `processedAt`, a job goes on Relay's
+   `relay-billing` queue with the row's id as its BullMQ job id. A second delivery of the same event finds the job
    already waiting and adds nothing. `200` only once the job is queued. A `500` before that makes
    Stripe deliver again, and the row being there already does not stop step 4 from running again.
 
 ### B4.4 The sync
 
-A `billing` job, in the worker. It carries a `StripeEvent` id and does one thing: **make the
+A `relay-billing` job, in the worker. It carries a `StripeEvent` id and does one thing: **make the
 account's row match Stripe now**, whatever the event said.
 
 1. Find the account by the event's `customerId`. A customer Relay did not create (one made by hand
@@ -160,8 +160,12 @@ sync takes that same lock, so a limit cannot change between the count and the wr
 **A downgrade disables and never deletes.** Products beyond 500 stay, readable and updatable; new
 skus are refused until the store is under the limit. API keys beyond one are disabled: the oldest
 stays on, since it is the one an integration has used longest, and the others get `disabledAt`.
-A disabled key answers `403 API_KEY_DISABLED` ("switched off: the plan allows 1 key"). It can still
-be revoked, and an upgrade switches the disabled keys back on, oldest first, up to the new limit.
+A disabled key answers `403 API_KEY_DISABLED` ("This API key was switched off when the account's
+plan changed to one that allows fewer keys; upgrading switches it back on"). It can still be
+revoked, and an upgrade switches the disabled keys back on, oldest first, up to the new limit.
+Every sync applies the plan, changed or not, so keys already on rank first: a sync on the same plan
+changes nothing, and never swaps a key the seller made to replace a revoked one for one a downgrade
+switched off.
 
 ## B6. The model's spend
 
@@ -212,7 +216,7 @@ integration's.
 | `POST /billing/portal` | `200 { url }` · `409 NO_SUBSCRIPTION` · `503 BILLING_DISABLED` |
 | `POST /billing/webhook` | `200` · `400 WEBHOOK_SIGNATURE_INVALID` · `503 BILLING_DISABLED` |
 
-`GET /billing` works with billing off, saying so in `billingEnabled`: every account is then on Free unless a test made it Pro. Checkout returns to `BILLING_RETURN_URL` with `?checkout=success` or `?checkout=cancelled`, the Portal with `?portal=closed`.
+`GET /billing` works with billing off, saying so in `billingEnabled`: an account keeps the plan last synced, so it is Free unless a row synced while billing was on says Pro; deleting the `Subscription` rows puts every account back on Free. Checkout returns to `BILLING_RETURN_URL` with `?checkout=success` or `?checkout=cancelled`, the Portal with `?portal=closed`.
 `BILLING_DISABLED` is any route that needs Stripe while `STRIPE_SECRET_KEY` is unset, which is the
 case in every test tier and on a developer's machine without a key. The contract goes to the
 dashboard's guide (`relay-front/docs/relay/`) in the same change as the routes.

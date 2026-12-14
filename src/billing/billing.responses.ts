@@ -1,8 +1,6 @@
 import { z } from 'zod';
 import { Plan } from '../generated/prisma/enums.js';
-import { instant } from '../docs/openapi-schemas.js';
-
-const count = z.number().int().nonnegative();
+import { count, instant } from '../docs/openapi-schemas.js';
 
 export const billingView = z
   .object({
@@ -24,7 +22,9 @@ export const billingView = z
           .describe('The end of the period paid for'),
         cancelAtPeriodEnd: z
           .boolean()
-          .describe('Cancelled: Pro until currentPeriodEnd, then Free'),
+          .describe(
+            "Ends rather than renews (Stripe's cancel_at_period_end or cancel_at). While the plan is Pro: Pro until currentPeriodEnd, then Free",
+          ),
       })
       .strict()
       .nullable()

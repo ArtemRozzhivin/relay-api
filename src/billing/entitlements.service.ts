@@ -38,11 +38,12 @@ export class EntitlementsService {
   }
 
   /**
-   * Brings the account's API keys in line with its plan, after the plan
-   * changed: the oldest unrevoked keys up to the limit are on, the rest
-   * disabled (B5). Never deletes or revokes one, so an upgrade switches back on
-   * what a downgrade switched off. The oldest stays on because it is the one an
-   * integration has used longest.
+   * Brings the account's API keys in line with its plan (B5). Run by every
+   * sync, whether the plan changed or not, so it ranks the keys already on
+   * first: a sync on the same plan then changes nothing, and never swaps the
+   * key a seller replaced for one a downgrade switched off. Within each group,
+   * oldest first: a downgrade keeps the key an integration has used longest,
+   * and an upgrade switches the oldest back on. Never deletes or revokes one.
    *
    * @param tx a transaction holding the account's lock, the one that wrote
    * the new plan.
@@ -58,10 +59,14 @@ export class EntitlementsService {
       select: { id: true, disabledAt: true },
     });
 
-    const on = unrevoked
+    const ranked = [
+      ...unrevoked.filter(({ disabledAt }) => disabledAt === null),
+      ...unrevoked.filter(({ disabledAt }) => disabledAt !== null),
+    ];
+    const on = ranked
       .slice(0, limit)
       .filter(({ disabledAt }) => disabledAt !== null);
-    const off = unrevoked
+    const off = ranked
       .slice(limit)
       .filter(({ disabledAt }) => disabledAt === null);
 

@@ -27,13 +27,23 @@ const isProxy = (entry: string) => {
   return bits === undefined || (/^\d+$/.test(bits) && Number(bits) <= widest);
 };
 
-// A setting `.env.example` leaves blank: blank reads as unset.
+// A setting `.env.example` leaves blank: blank reads as unset. For text; a
+// value read as something else, a URL or a number, goes through blankAsUnset.
 const optionalText = () =>
   z
     .string()
     .trim()
     .optional()
     .transform((value) => value || undefined);
+
+// Blank reads as unset, before `schema` reads the value: `z.coerce.number()`
+// would read a blank as 0, and `z.url()` refuse it.
+const blankAsUnset = <T extends z.ZodType>(schema: T) =>
+  z.preprocess(
+    (value) =>
+      typeof value === 'string' && value.trim() === '' ? undefined : value,
+    schema,
+  );
 
 // Express's own forms: a hop count, or the proxies' addresses and subnets.
 // `true` is refused: it trusts every hop, so a client that writes its own
@@ -167,11 +177,8 @@ export const apiEnvSchema = sharedEnvSchema
     ARGONID_TIME_COST: z.coerce.number().int().positive().default(2),
     ARGONID_MEMORY_COST: z.coerce.number().int().positive().default(19456),
     // The dashboard page Checkout and the Portal send a seller back to
-    // (BILLING_SPEC B4). Blank reads as unset.
-    BILLING_RETURN_URL: z.preprocess(
-      (url) => (typeof url === 'string' && url.trim() === '' ? undefined : url),
-      z.url().optional(),
-    ),
+    // (BILLING_SPEC B4).
+    BILLING_RETURN_URL: blankAsUnset(z.url().optional()),
     // The webhook endpoint's signing secret, whsec_…: what admits an event
     // (BILLING_SPEC B4.3).
     STRIPE_WEBHOOK_SECRET: optionalText(),
@@ -186,12 +193,7 @@ export const apiEnvSchema = sharedEnvSchema
 
 export const workerEnvSchema = sharedEnvSchema
   .extend({
-    // Blank reads as unset, as `.env.example` leaves it.
-    ANTHROPIC_API_KEY: z
-      .string()
-      .trim()
-      .optional()
-      .transform((key) => key || undefined),
+    ANTHROPIC_API_KEY: optionalText(),
     WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(100).default(5),
     AI_WORKER_CONCURRENCY: z.coerce.number().int().min(1).max(20).default(2),
     AI_QUEUE_LIMIT_MAX: z.coerce.number().int().min(1).default(20),
@@ -206,12 +208,8 @@ export const workerEnvSchema = sharedEnvSchema
     // What the whole server may spend on the model in a UTC day, in dollars
     // (BILLING_SPEC B6): checked before every request, so a test card's Pro
     // plan cannot run up the bill. Unset, nothing is capped, which is right
-    // for the fake, whose cost is pretend. Blank reads as unset.
-    AI_DAILY_BUDGET_USD: z.preprocess(
-      (budget) =>
-        typeof budget === 'string' && budget.trim() === '' ? undefined : budget,
-      z.coerce.number().positive().optional(),
-    ),
+    // for the fake, whose cost is pretend.
+    AI_DAILY_BUDGET_USD: blankAsUnset(z.coerce.number().positive().optional()),
   })
   .refine(
     (env) =>

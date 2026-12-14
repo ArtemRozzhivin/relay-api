@@ -32,7 +32,8 @@ those claims has a test that kills real processes to prove it.
 - **Plans.** Free and Pro, sold through Stripe in test mode: Checkout to subscribe, the Customer
   Portal to cancel ([BILLING_SPEC](docs/BILLING_SPEC.md)). Only Stripe's signed webhook changes a
   plan: the worker then reads the subscription back from Stripe, so events repeated or out of order
-  change nothing. Billing is off until `STRIPE_SECRET_KEY` is set, and every account is then on Free.
+  change nothing. Billing is off until `STRIPE_SECRET_KEY` is set; an account then keeps the plan
+  last synced, Free if it never subscribed.
 - **Live progress.** Status and progress reach the browser over Socket.IO, while `GET /jobs/:id`
   stays the source of truth a client reconciles with after a reconnect.
 
@@ -124,7 +125,7 @@ The full list, with the SQL each test checks, is §14 of the
 | A release | About 4 minutes from a green CI to live: the images built in 3, the server switched in 55 s |
 | A restore | The server's nightly dump, 32 KB, into an empty database in 3 s, every table equal by count and checksum |
 | AI cost | $0.013 a batch of 20 products on Claude Sonnet, about $3.20 for a full store of 5 000 |
-| Tests | 833: 356 unit, 428 integration and 49 assertions. 94% of lines and 88% of branches covered by the unit and integration tiers together |
+| Tests | 953: 402 unit, 502 integration and 49 assertions. 94% of lines and 88% of branches covered by the unit and integration tiers together |
 
 The load figures come from k6 against _the box_: the API, two workers and Redis on two pinned
 cores and 4 GB, in Docker on a laptop ([§15.3](docs/TECH_SPEC.md#153-phase-10--written-2026-11-26)).
@@ -136,7 +137,7 @@ It stands in for a small server; they were not measured on one. The server figur
 ## Stack
 
 NestJS 12 (ESM) · TypeScript · Prisma 7 · PostgreSQL 17 · Redis 7 and BullMQ · AWS S3 · Socket.IO ·
-Zod · Claude API · Vitest · GitHub Actions
+Zod · Claude API · Stripe · Vitest · GitHub Actions
 
 ## Run it locally
 
@@ -314,6 +315,8 @@ docker compose -f deploy/compose.yml --env-file deploy/rehearsal.env down -v
 
 - [`docs/TECH_SPEC.md`](docs/TECH_SPEC.md): what the system does and why: the data model, the
   state machine, the reliability rules, and every decision with its trade-offs.
+- [`docs/BILLING_SPEC.md`](docs/BILLING_SPEC.md): the plans and their limits, how Stripe's
+  webhook changes a plan, and what the model may spend.
 - [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md): the milestones and where each one
   stands.
 - **The API reference** is served by the API itself, at `/docs` (`http://localhost:3000/docs`

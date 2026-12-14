@@ -1,5 +1,13 @@
 import { Module } from '@nestjs/common';
 import { BullModule } from '@nestjs/bullmq';
+import { ConfigService } from '@nestjs/config';
+import type { ApiEnv } from '../config/env.schema.js';
+import {
+  BILLING_API_SETTINGS,
+  BILLING_SETTINGS,
+  billingApiSettings,
+  type BillingSettings,
+} from './billing-settings.js';
 import { BillingModule } from './billing.module.js';
 import { BillingController } from './billing.controller.js';
 import { BillingService } from './billing.service.js';
@@ -13,6 +21,17 @@ import { BILLING_QUEUE } from './billing-queue.js';
 @Module({
   imports: [BillingModule, BullModule.registerQueue({ name: BILLING_QUEUE })],
   controllers: [BillingController, BillingWebhookController],
-  providers: [BillingService, BillingWebhookService],
+  providers: [
+    BillingService,
+    BillingWebhookService,
+    {
+      provide: BILLING_API_SETTINGS,
+      inject: [ConfigService, BILLING_SETTINGS],
+      useFactory: (
+        config: ConfigService<ApiEnv, true>,
+        billing: BillingSettings | null,
+      ) => billingApiSettings(config, billing),
+    },
+  ],
 })
 export class BillingApiModule {}

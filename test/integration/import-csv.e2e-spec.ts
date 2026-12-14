@@ -661,6 +661,42 @@ describe('the import.csv handler', () => {
       expect(await again.result).toMatchObject({ imported: 501, invalid: 499 });
       expect((await reportOf(userId))?.rows).toHaveLength(499);
     });
+
+    // An upgrade between the refusal and the report: the rows were refused
+    // under Free, and a report naming Pro's 5 000 would not explain why.
+    it('names the plan the rows were refused under, though the plan changed before the report', async () => {
+      const userId = await store('FREE');
+
+      await prisma.product.createMany({
+        data: Array.from({ length: PLAN_LIMITS.FREE.products - 1 }, (_, n) => ({
+          userId,
+          sku: `HELD-${n}`,
+          name: 'Held',
+          priceCents: 100,
+          currency: 'EUR',
+        })),
+      });
+
+      const key = await upload(userId, rowsOf(1000));
+      // Stopped after its first batch, which takes the last place on Free.
+      const first = run(userId, key, { stopAfterChecks: 0 });
+
+      await expect(first.result).rejects.toBeInstanceOf(JobCancelledError);
+      await putOnPlan(prisma, userId, 'PRO');
+
+      const again = run(userId, key, {
+        checkpoint: first.checkpoints.at(-1) as Prisma.JsonValue,
+      });
+
+      expect(await again.result).toMatchObject({ imported: 501, invalid: 499 });
+      expect(
+        new Set((await reportOf(userId))?.rows.map(({ reason }) => reason)),
+      ).toEqual(
+        new Set([
+          "The store already holds the most products the Free plan allows (500); this row's sku would be another",
+        ]),
+      );
+    });
   });
 
   describe('in a pipeline', () => {

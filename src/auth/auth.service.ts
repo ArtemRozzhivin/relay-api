@@ -9,7 +9,7 @@ import {
   InvalidCredentialsError,
 } from '../common/errors/app-error.js';
 import { isUniqueViolation } from '../prisma/unique-violation.js';
-import type { Prisma, User } from '../generated/prisma/client.js';
+import type { Prisma } from '../generated/prisma/client.js';
 
 // What a client is shown of an account, named field by field rather than all
 // but the password hash: a column added to User later, its Stripe customer
@@ -22,14 +22,6 @@ const USER_VIEW = {
   updatedAt: true,
 } satisfies Prisma.UserSelect;
 
-const viewOf = ({ id, email, role, createdAt, updatedAt }: User) => ({
-  id,
-  email,
-  role,
-  createdAt,
-  updatedAt,
-});
-
 @Injectable()
 export class AuthService {
   constructor(
@@ -40,16 +32,17 @@ export class AuthService {
   ) {}
 
   async signIn({ email, password }: LoginInput) {
-    const user = await this.dbService.user.findUnique({ where: { email } });
+    const user = await this.dbService.user.findUnique({
+      where: { email },
+      select: { ...USER_VIEW, passwordHash: true },
+    });
 
     if (!user) {
       throw new InvalidCredentialsError();
     }
 
-    const verify = await this.passwordService.verify(
-      password,
-      user.passwordHash,
-    );
+    const { passwordHash, ...view } = user;
+    const verify = await this.passwordService.verify(password, passwordHash);
 
     if (!verify) {
       throw new InvalidCredentialsError();
@@ -61,7 +54,7 @@ export class AuthService {
     const refreshToken = await this.tokenService.issueRefreshToken(user.id);
 
     return {
-      user: viewOf(user),
+      user: view,
       accessToken,
       refreshToken,
     };

@@ -226,6 +226,25 @@ describe('apiEnvSchema', () => {
       },
     );
 
+    // As `.env.example` leaves them: blank, which is billing off, not a URL
+    // that fails to parse.
+    it('reads blank billing settings as unset', () => {
+      const env = apiEnvSchema.parse({
+        ...valid,
+        STRIPE_SECRET_KEY: ' ',
+        STRIPE_PRICE_PRO: '',
+        BILLING_RETURN_URL: ' ',
+        STRIPE_WEBHOOK_SECRET: '',
+      });
+
+      expect([
+        env.STRIPE_SECRET_KEY,
+        env.STRIPE_PRICE_PRO,
+        env.BILLING_RETURN_URL,
+        env.STRIPE_WEBHOOK_SECRET,
+      ]).toEqual([undefined, undefined, undefined, undefined]);
+    });
+
     it('refuses a return URL that is not one', () => {
       expect(
         apiEnvSchema.safeParse({

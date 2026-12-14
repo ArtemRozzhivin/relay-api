@@ -1,22 +1,19 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { lockAccount } from '../prisma/account-lock.js';
-import type { ApiEnv } from '../config/env.schema.js';
 import {
   AlreadySubscribedError,
   BillingDisabledError,
   NoSubscriptionError,
 } from '../common/errors/app-error.js';
 import { EntitlementsService } from './entitlements.service.js';
-import { AI_PRODUCTS } from './ai-allowance.service.js';
+import { AiAllowanceService } from './ai-allowance.service.js';
 import { monthOf } from './periods.js';
-import { STRIPE_GATEWAY, type StripeGateway } from './stripe.gateway.js';
-
-// The customer is made under the account's lock, with a request to Stripe
-// inside the transaction: allowed twice the SDK's timeout, against Prisma's
-// default of 5 s, which a slow Stripe would otherwise outlast.
-const CUSTOMER_TRANSACTION_MS = 10_000;
+import { STRIPE_TRANSACTION_TIMEOUT_MS } from './stripe.gateway.js';
+import {
+  BILLING_API_SETTINGS,
+  type BillingApiSettings,
+} from './billing-settings.js';
 
 /**
  * The account owner's side of billing, over HTTP (BILLING_SPEC B4.1, B4.2,
@@ -29,8 +26,9 @@ export class BillingService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly entitlements: EntitlementsService,
-    private readonly config: ConfigService<ApiEnv, true>,
-    @Inject(STRIPE_GATEWAY) private readonly stripe: StripeGateway | null,
+    private readonly allowance: AiAllowanceService,
+    @Inject(BILLING_API_SETTINGS)
+    private readonly billing: BillingApiSettings | null,
   ) {}
 
   /**
@@ -39,7 +37,7 @@ export class BillingService {
    * the plan its row says.
    */
   async overview(userId: string, now = new Date()) {
-    const { period, resetsAt } = monthOf(now);
+    const { resetsAt } = monthOf(now);
     const { plan, ...limits } = await this.entitlements.limitsOf(userId);
     const [subscription, aiProducts, products, apiKeys] = await Promise.all([
       this.prisma.subscription.findUnique({
@@ -50,12 +48,7 @@ export class BillingService {
           cancelAtPeriodEnd: true,
         },
       }),
-      this.prisma.usageCounter.findUnique({
-        where: {
-          userId_period_metric: { userId, period, metric: AI_PRODUCTS },
-        },
-        select: { used: true },
-      }),
+      this.allowance.usedThisMonth(userId, now),
       this.prisma.product.count({ where: { userId } }),
       this.prisma.apiKey.count({
         where: { userId, revokedAt: null, disabledAt: null },
@@ -64,11 +57,11 @@ export class BillingService {
 
     return {
       plan,
-      billingEnabled: this.stripe !== null,
+      billingEnabled: this.billing !== null,
       subscription,
       limits,
       usage: {
-        aiProducts: aiProducts?.used ?? 0,
+        aiProducts,
         aiResetsAt: resetsAt,
         products,
         apiKeys,
@@ -86,7 +79,7 @@ export class BillingService {
    * @throws AlreadySubscribedError (409) when the account is on Pro.
    */
   async checkout(userId: string) {
-    const stripe = this.enabled();
+    const { stripe, proPriceId } = this.enabled();
     const customerId = await this.prisma.$transaction(
       async (tx) => {
         await lockAccount(tx, userId);
@@ -113,12 +106,14 @@ export class BillingService {
 
         return made;
       },
-      { timeout: CUSTOMER_TRANSACTION_MS },
+      // The customer is made under the account's lock, a Stripe request
+      // inside the transaction (TECH_SPEC §7.8).
+      { timeout: STRIPE_TRANSACTION_TIMEOUT_MS },
     );
 
     const url = await stripe.createCheckoutSession({
       customerId,
-      priceId: this.config.get('STRIPE_PRICE_PRO', { infer: true })!,
+      priceId: proPriceId,
       userId,
       successUrl: this.returnUrl('checkout', 'success'),
       cancelUrl: this.returnUrl('checkout', 'cancelled'),
@@ -136,7 +131,7 @@ export class BillingService {
    * Checkout, so Stripe has no customer to show.
    */
   async portal(userId: string) {
-    const stripe = this.enabled();
+    const { stripe } = this.enabled();
     const { stripeCustomerId } = await this.prisma.user.findUniqueOrThrow({
       where: { id: userId },
       select: { stripeCustomerId: true },
@@ -155,19 +150,17 @@ export class BillingService {
   }
 
   private enabled() {
-    if (this.stripe === null) {
+    if (this.billing === null) {
       throw new BillingDisabledError();
     }
 
-    return this.stripe;
+    return this.billing;
   }
 
   // The dashboard's page, saying which of Stripe's pages the seller is back
   // from and how it ended, so it knows whether to wait for the plan.
   private returnUrl(from: 'checkout' | 'portal', outcome: string) {
-    const url = new URL(
-      this.config.get('BILLING_RETURN_URL', { infer: true })!,
-    );
+    const url = new URL(this.enabled().returnUrl);
 
     url.searchParams.set(from, outcome);
 

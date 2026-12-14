@@ -39,14 +39,9 @@ describe('the AI allowance', () => {
   const jobOf = async (userId: string) =>
     (await seedJob(prisma, { userId, type: 'ai.enrich', payload: {} })).id;
 
-  const used = async (userId: string, period: string) =>
-    (
-      await prisma.usageCounter.findUnique({
-        where: {
-          userId_period_metric: { userId, period, metric: AI_PRODUCTS },
-        },
-      })
-    )?.used ?? 0;
+  // In the month that starts with `period`, as `2099-01`.
+  const used = (userId: string, period: string) =>
+    allowance.usedThisMonth(userId, new Date(`${period}-01T00:00:00Z`));
 
   beforeAll(async () => {
     moduleRef = await createTestModule({

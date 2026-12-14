@@ -14,7 +14,7 @@ import { outboxEntry } from '../delivery/job-queue.js';
 import { pipelineKey } from './pipeline-keys.js';
 import { UNFINISHED_STATUSES } from './job-statuses.js';
 import { chunked } from '../../common/collections/chunked.js';
-import { dayOf, toMicros } from '../../billing/periods.js';
+import { addToDaySpend } from '../../billing/ai-allowance.service.js';
 
 const FINISHED: ReadonlySet<unknown> = new Set<JobStatus>([
   'SUCCEEDED',
@@ -379,10 +379,7 @@ export class JobTransitionService {
     { tokensIn, tokensOut, estimatedCostUsd }: ModelUsage,
     now = new Date(),
   ) {
-    // The day's total in the same transaction as the job's, so the budget
-    // never counts a request its job does not, nor misses one it does (B6).
-    // ON CONFLICT rather than a read and a write: every request of the day
-    // adds to one row, and two at once must both land.
+    // One transaction: the day's spend and the job's never disagree (B6).
     await this.prisma.$transaction([
       this.prisma.job.updateMany({
         where: { id: jobId },
@@ -392,11 +389,7 @@ export class JobTransitionService {
           estimatedCostUsd: { increment: estimatedCostUsd },
         },
       }),
-      this.prisma.$executeRaw`
-        INSERT INTO "AiSpendDay" ("day", "costMicros")
-        VALUES (${dayOf(now)}::date, ${toMicros(estimatedCostUsd)})
-        ON CONFLICT ("day")
-        DO UPDATE SET "costMicros" = "AiSpendDay"."costMicros" + EXCLUDED."costMicros"`,
+      addToDaySpend(this.prisma, estimatedCostUsd, now),
     ]);
   }
 

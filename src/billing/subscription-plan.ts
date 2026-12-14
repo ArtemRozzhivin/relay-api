@@ -11,7 +11,7 @@ const PRO_STATUSES: ReadonlySet<string> = new Set([
 ]);
 
 /** The plan a subscription gives: Pro for the Pro price in a paying status. */
-export const planOf = (
+export const planOfSubscription = (
   subscription: StripeSubscription,
   proPriceId: string,
 ): Plan =>
@@ -37,7 +37,9 @@ export const pickSubscription = (
     (a, b) =>
       b.createdAt.getTime() - a.createdAt.getTime() || (a.id < b.id ? 1 : -1),
   );
-  const pro = newestFirst.filter((s) => planOf(s, proPriceId) === 'PRO');
+  const pro = newestFirst.filter(
+    (s) => planOfSubscription(s, proPriceId) === 'PRO',
+  );
 
   return {
     chosen: pro[0] ?? newestFirst[0] ?? null,

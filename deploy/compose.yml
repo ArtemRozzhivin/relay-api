@@ -40,10 +40,12 @@ x-app-env: &app-env
   # passes placeholders.
   AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
   AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
-  # Until 11.9 decides what a public deployment may spend on a model.
+  # The fake until I.6 (D33): claude also needs ANTHROPIC_API_KEY and
+  # AI_DAILY_BUDGET_USD passed to the worker, which refuses to start without.
   LLM_PROVIDER: fake
   # Billing (BILLING_SPEC B8). Empty until the server's .env has a Stripe
-  # test-mode key: billing is then off, and every account on Free.
+  # test-mode key: billing is then off, and an account keeps the plan last
+  # synced, Free if it never subscribed.
   STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
   STRIPE_PRICE_PRO: ${STRIPE_PRICE_PRO:-}
 

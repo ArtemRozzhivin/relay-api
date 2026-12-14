@@ -8,7 +8,6 @@ import {
   type ProductRow,
 } from '../../src/products/products.service.js';
 import { PLAN_LIMITS } from '../../src/billing/plans.js';
-import type { Plan } from '../../src/generated/prisma/enums.js';
 import {
   createTestModule,
   createThrowawayUser,
@@ -221,10 +220,10 @@ describe('the product upsert', () => {
 
     // A store `missing` places short of its plan's limit, one of them a known
     // sku.
-    const nearlyFull = async (missing: number, on: Plan = plan) => {
+    const nearlyFull = async (missing: number) => {
       const userId = await store();
 
-      await putOnPlan(prisma, userId, on);
+      await putOnPlan(prisma, userId, plan);
       await prisma.product.createMany({
         data: Array.from({ length: limit - missing }, (_, n) => ({
           userId,

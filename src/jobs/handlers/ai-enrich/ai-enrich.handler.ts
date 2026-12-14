@@ -105,6 +105,23 @@ export class AiEnrichJobHandler extends JobHandler<PayloadOf<'ai.enrich'>> {
       void context.reportProgress({ processed: handled, total: todo.length });
     };
 
+    const foundSkus = new Set(found.map(({ sku }) => sku));
+
+    const summary = () => ({
+      requested: requested.length,
+      // Across this job's attempts: a 429 on the corrective request runs the
+      // job again, and that run skips what the first answer recorded.
+      enriched: tally.count('enriched'),
+      failed: tally.count('failed'),
+      superseded: tally.count('superseded'),
+      // Ready before this job got to it — not by any attempt of its own.
+      alreadyReady: found.filter(
+        (product) =>
+          isEnrichedForCurrentText(product) && !tally.has(product.id),
+      ).length,
+      notFound: requested.filter((sku) => !foundSkus.has(sku)),
+    });
+
     // The whole batch is refused or none of it: what the model is not asked
     // about fails with the reason, and costs neither the bill nor the
     // account's allowance.
@@ -116,9 +133,11 @@ export class AiEnrichJobHandler extends JobHandler<PayloadOf<'ai.enrich'>> {
       for (const product of todo) {
         await record(product, { problem: refused });
       }
+
+      return summary();
     }
 
-    const first = await this.ask(context, refused === undefined ? todo : []);
+    const first = await this.ask(context, todo);
 
     // Before the corrective request, not after it: a 429 on that request runs
     // the job again, and the run after it skips what is recorded here.
@@ -156,28 +175,14 @@ export class AiEnrichJobHandler extends JobHandler<PayloadOf<'ai.enrich'>> {
       }
     }
 
-    const foundSkus = new Set(found.map(({ sku }) => sku));
-
-    return {
-      requested: requested.length,
-      // Across this job's attempts: a 429 on the corrective request runs the
-      // job again, and that run skips what the first answer recorded.
-      enriched: tally.count('enriched'),
-      failed: tally.count('failed'),
-      superseded: tally.count('superseded'),
-      // Ready before this job got to it — not by any attempt of its own.
-      alreadyReady: found.filter(
-        (product) =>
-          isEnrichedForCurrentText(product) && !tally.has(product.id),
-      ).length,
-      notFound: requested.filter((sku) => !foundSkus.has(sku)),
-    };
+    return summary();
   }
 
   /**
    * Why the model may not be asked about `amount` products, or `undefined`
    * when it may (B6). The server's budget first: a batch it refuses leaves
-   * the account's allowance alone. A batch this job already counted, on an
+   * the account's allowance alone, and gets back what an earlier attempt took
+   * if the model never answered it. A batch this job already counted, on an
    * earlier attempt, is not counted again.
    */
   private async refusal(context: JobContext, amount: number) {
@@ -186,6 +191,8 @@ export class AiEnrichJobHandler extends JobHandler<PayloadOf<'ai.enrich'>> {
     }
 
     if (await this.allowance.budgetSpent()) {
+      await this.allowance.giveBack(context.userId, context.jobId);
+
       return BUDGET_SPENT;
     }
 

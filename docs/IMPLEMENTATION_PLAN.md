@@ -31,7 +31,7 @@ in a runnable, demonstrable state.
 - [x] **PE** · Pipeline fan-out
 - [x] **PF** · API keys and public docs
 - [x] **PJ** · A real model for `ai.enrich`
-- [ ] **PH** · Presentation — README, diagram, demo
+- [ ] **PH** · Presentation — README, diagram, demo — one A3 run from the README left
 - [ ] **PI** · Billing
 
 - **PG** · Dashboard — owner's track, not planned here
@@ -40,7 +40,7 @@ M1–M11 are the engine; PA–PI are the product built on it. They are lettered,
 because **they do not run in numeric order**:
 
 ```
-M7 ✓ → M9 ✓ → PA ✓ → PB ✓ → PC ✓ → M8 ✓ → PD ✓ → PE ✓ → PF ✓ → PJ → M10 → M11 → PH → PI
+M7 ✓ → M9 ✓ → PA ✓ → PB ✓ → PC ✓ → M8 ✓ → PD ✓ → PE ✓ → PF ✓ → PJ ✓ → M10 → M11 ✓ → PH → PI
 ```
 
 M9 comes before PA because PA–PE add roughly twenty acceptance criteria and the suite already
@@ -1078,7 +1078,9 @@ after the demo (D33).
 
 ### Done when
 
-- [ ] A reader who knows nothing about the project can run it and reproduce A3 from the README
+- [ ] A reader who knows nothing about the project can run it and reproduce A3 from the README.
+  **Waits on one run** of `npm run test:assertions -- a3-crash-mid-charge`, following the README
+  alone; it needs the local API and worker stopped.
 
 ---
 

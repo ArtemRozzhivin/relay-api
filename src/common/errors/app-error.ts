@@ -1,6 +1,3 @@
-import type { Plan } from '../../generated/prisma/enums.js';
-import { PLAN_NAMES } from '../../billing/plans.js';
-
 export type ErrorKind =
   | 'VALIDATION'
   | 'UNAUTHENTICATED'
@@ -139,7 +136,12 @@ export class ApiKeyScopeMissingError extends AppError {
   }
 }
 
-export class ApiKeyDisabledError extends AppError {
+/**
+ * One key a downgrade switched off, past the plan's limit (BILLING_SPEC B5).
+ * Not {@link ApiKeysDisabledError}, which is every key, turned off by the
+ * operator. The code keeps its name: it is the API's contract.
+ */
+export class ApiKeySwitchedOffError extends AppError {
   readonly kind = 'FORBIDDEN' as const;
   readonly code = 'API_KEY_DISABLED';
 
@@ -260,11 +262,12 @@ export class TooManyApiKeysError extends AppError {
   readonly kind = 'LIMIT_REACHED' as const;
   readonly code = 'TOO_MANY_API_KEYS';
 
-  constructor(max: number, plan: Plan) {
+  /** @param planName the plan as a seller reads it, `Free` or `Pro`. */
+  constructor(max: number, planName: string) {
     super(
       max === 1
-        ? `The ${PLAN_NAMES[plan]} plan allows one API key; revoke it to make another`
-        : `The ${PLAN_NAMES[plan]} plan allows ${max} API keys; revoke one to make another`,
+        ? `The ${planName} plan allows one API key; revoke it to make another`
+        : `The ${planName} plan allows ${max} API keys; revoke one to make another`,
     );
   }
 }

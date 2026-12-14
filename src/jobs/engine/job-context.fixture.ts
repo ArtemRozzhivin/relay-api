@@ -37,8 +37,9 @@ export const recordingContext = ({
   pipelineId?: string | null;
 
   /**
-   * The database `commit()` writes through. Without one it throws, which is
-   * right for a handler that has no batch to commit.
+   * The database `commit()` writes through, and the job's model usage is
+   * added to. Without one `commit()` throws, which is right for a handler
+   * that has no batch to commit.
    */
   client?: PrismaService;
 } = {}) => {
@@ -84,6 +85,20 @@ export const recordingContext = ({
     },
     recordModelUsage: async (usage) => {
       usages.push(usage);
+
+      // On the job's row too, as the real context writes it, so what reads a
+      // job's usage sees it. Not the day's spend: a test of the budget sets
+      // that itself.
+      if (client) {
+        await client.job.updateMany({
+          where: { id: jobId },
+          data: {
+            tokensIn: { increment: usage.tokensIn },
+            tokensOut: { increment: usage.tokensOut },
+            estimatedCostUsd: { increment: usage.estimatedCostUsd },
+          },
+        });
+      }
     },
     fanOut: async (batches) => {
       if (pipelineId === null) {

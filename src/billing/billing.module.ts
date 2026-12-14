@@ -3,7 +3,12 @@ import { ConfigService } from '@nestjs/config';
 import type { SharedEnv } from '../config/env.schema.js';
 import { EntitlementsService } from './entitlements.service.js';
 import { AiAllowanceService } from './ai-allowance.service.js';
-import { STRIPE_GATEWAY, StripeSdkGateway } from './stripe.gateway.js';
+import {
+  STRIPE_GATEWAY,
+  StripeSdkGateway,
+  type StripeGateway,
+} from './stripe.gateway.js';
+import { BILLING_SETTINGS, billingSettings } from './billing-settings.js';
 
 // What both processes need: the plan's limits, read in the worker for an
 // import and the model and in the API for a key; and Stripe, called by the
@@ -23,7 +28,22 @@ import { STRIPE_GATEWAY, StripeSdkGateway } from './stripe.gateway.js';
         return key === undefined ? null : new StripeSdkGateway(key);
       },
     },
+    {
+      provide: BILLING_SETTINGS,
+      // The gateway by its token, so a test's fake in its place is the one
+      // the settings carry.
+      inject: [ConfigService, STRIPE_GATEWAY],
+      useFactory: (
+        config: ConfigService<SharedEnv, true>,
+        stripe: StripeGateway | null,
+      ) => billingSettings(config, stripe),
+    },
   ],
-  exports: [EntitlementsService, AiAllowanceService, STRIPE_GATEWAY],
+  exports: [
+    EntitlementsService,
+    AiAllowanceService,
+    STRIPE_GATEWAY,
+    BILLING_SETTINGS,
+  ],
 })
 export class BillingModule {}

@@ -63,7 +63,11 @@ export const createThrowawayUser = async (
  * for a test that needs more than Free allows, or a plan to change. Every
  * account starts on Free (BILLING_SPEC B2).
  */
-export const putOnPlan = (prisma: PrismaClient, userId: string, plan: Plan) => {
+export const putOnPlan = (
+  prisma: PrismaClient | Prisma.TransactionClient,
+  userId: string,
+  plan: Plan,
+) => {
   const row = {
     stripeSubscriptionId: `sub_test_${userId}`,
     status: plan === 'PRO' ? 'active' : 'canceled',
