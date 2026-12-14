@@ -667,6 +667,23 @@ export class RelayHarness {
     return Object.keys(hash).length > 0 ? hash : undefined;
   }
 
+  /**
+   * When `queue` let the job's latest delivery start: BullMQ's `processedOn`,
+   * stamped as the entry became active, which is the moment a limiter decides.
+   * Not the claim's `startedAt`, which adds the worker's own latency on top:
+   * the first claim after a worker starts pays for its cold start.
+   *
+   * @returns Unix milliseconds, or `undefined` before the entry has started.
+   */
+  async releasedAt(jobId: string, queue: string) {
+    const id = await this.latestMessageId(jobId);
+    const processedOn = id
+      ? await this.redis.hget(`bull:${queue}:${id}`, 'processedOn')
+      : null;
+
+    return processedOn ? Number(processedOn) : undefined;
+  }
+
   // A4 needs a delivery of a job that is already terminal. A fresh queue entry
   // for the same job id is what a duplicate delivery looks like to the worker.
   async redeliver(jobId: string) {
