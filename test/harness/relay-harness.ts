@@ -20,6 +20,8 @@ import {
 } from '../../src/jobs/delivery/job-queue.js';
 import { workerEnvSchema } from '../../src/config/env.schema.js';
 import { postUploadForm } from '../support/upload-form.js';
+import { putOnPlan } from '../support/db.js';
+import type { Plan } from '../../src/generated/prisma/enums.js';
 
 const QUEUE_PREFIX = 'bull:relay-jobs';
 
@@ -466,7 +468,12 @@ export class RelayHarness {
     };
   }
 
-  async signUp(label = 'user'): Promise<Account> {
+  /**
+   * A new account, logged in. On Free like every new account unless `plan`
+   * says otherwise: a test importing more than Free's 500 products asks for
+   * Pro.
+   */
+  async signUp(label = 'user', plan: Plan = 'FREE'): Promise<Account> {
     const email = `${label}-${Date.now()}-${Math.random()
       .toString(36)
       .slice(2, 8)}@example.com`;
@@ -485,6 +492,10 @@ export class RelayHarness {
     const user = await this.prisma.user.findUniqueOrThrow({
       where: { email },
     });
+
+    if (plan !== 'FREE') {
+      await putOnPlan(this.prisma, user.id, plan);
+    }
 
     return { id: user.id, email, token: body.data.accessToken };
   }
@@ -654,6 +665,23 @@ export class RelayHarness {
     const hash = await this.redis.hgetall(`${QUEUE_PREFIX}:${id}`);
 
     return Object.keys(hash).length > 0 ? hash : undefined;
+  }
+
+  /**
+   * When `queue` let the job's latest delivery start: BullMQ's `processedOn`,
+   * stamped as the entry became active, which is the moment a limiter decides.
+   * Not the claim's `startedAt`, which adds the worker's own latency on top:
+   * the first claim after a worker starts pays for its cold start.
+   *
+   * @returns Unix milliseconds, or `undefined` before the entry has started.
+   */
+  async releasedAt(jobId: string, queue: string) {
+    const id = await this.latestMessageId(jobId);
+    const processedOn = id
+      ? await this.redis.hget(`bull:${queue}:${id}`, 'processedOn')
+      : null;
+
+    return processedOn ? Number(processedOn) : undefined;
   }
 
   // A4 needs a delivery of a job that is already terminal. A fresh queue entry

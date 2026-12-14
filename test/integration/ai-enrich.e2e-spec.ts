@@ -18,6 +18,7 @@ import { EnrichmentModule } from '../../src/enrichment/enrichment.module.js';
 import {
   LLM_PROVIDER,
   LlmRateLimitError,
+  LlmTimeoutError,
   estimateCostUsd,
   type LlmProvider,
   type LlmReply,
@@ -31,7 +32,15 @@ import {
   createTestModule,
   createThrowawayUser,
   deleteUsers,
+  putOnPlan,
+  seedJob,
 } from '../support/db.js';
+import { BillingModule } from '../../src/billing/billing.module.js';
+import {
+  AI_PRODUCTS,
+  AiAllowanceService,
+} from '../../src/billing/ai-allowance.service.js';
+import { monthOf } from '../../src/billing/periods.js';
 
 // The handler against Postgres, with the fake model the worker is given: what
 // it asks, what it records, and what the database refuses whatever it is told.
@@ -41,12 +50,21 @@ describe('the ai.enrich handler', () => {
   let products: ProductsService;
   let llm: LlmProvider;
   let handler: AiEnrichJobHandler;
+  let allowance: AiAllowanceService;
   const users: string[] = [];
+  // Each store's job, for the rows that refer to it: the allowance's
+  // SideEffect. Runs on one store are attempts of one job unless a test makes
+  // another.
+  const jobs = new Map<string, string>();
+
+  const newJob = async (userId: string) =>
+    (await seedJob(prisma, { userId, type: 'ai.enrich', payload: {} })).id;
 
   const store = async (...names: [sku: string, name: string][]) => {
     const userId = await createThrowawayUser(prisma, 'enrich');
 
     users.push(userId);
+    jobs.set(userId, await newJob(userId));
     await prisma.product.createMany({
       data: names.map(([sku, name]) => ({
         userId,
@@ -60,8 +78,19 @@ describe('the ai.enrich handler', () => {
     return userId;
   };
 
+  const contextOf = (
+    userId: string,
+    options: Parameters<typeof recordingContext>[0] = {},
+  ) =>
+    recordingContext({
+      jobId: jobs.get(userId),
+      userId,
+      client: prisma,
+      ...options,
+    });
+
   const run = (userId: string, skus: string[]) =>
-    handler.run(recordingContext({ userId, client: prisma }).context, { skus });
+    handler.run(contextOf(userId).context, { skus });
 
   const stored = async (userId: string) =>
     Object.fromEntries(
@@ -93,13 +122,14 @@ describe('the ai.enrich handler', () => {
     // These cases make the fake fail through product names.
     vi.stubEnv('FAKE_LLM_DIRECTIVES', 'true');
     moduleRef = await createTestModule({
-      imports: [PrismaModule, ProductsModule, EnrichmentModule],
+      imports: [PrismaModule, ProductsModule, EnrichmentModule, BillingModule],
       providers: [AiEnrichJobHandler],
     });
     prisma = moduleRef.get(PrismaService);
     products = moduleRef.get(ProductsService);
     llm = moduleRef.get(LLM_PROVIDER);
     handler = moduleRef.get(AiEnrichJobHandler);
+    allowance = moduleRef.get(AiAllowanceService);
   });
 
   afterEach(() => vi.restoreAllMocks());
@@ -330,7 +360,7 @@ describe('the ai.enrich handler', () => {
       .mockImplementationOnce(real)
       .mockRejectedValueOnce(new LlmRateLimitError(1000));
     const skus = ['MUG', 'GADGET'];
-    const first = recordingContext({ userId, client: prisma });
+    const first = contextOf(userId);
 
     await expect(handler.run(first.context, { skus })).rejects.toBeInstanceOf(
       JobRateLimitedError,
@@ -344,9 +374,7 @@ describe('the ai.enrich handler', () => {
 
     // The run after the hand-back, from where the first got to: it counts MUG
     // as its own, not as found ready.
-    const again = recordingContext({
-      userId,
-      client: prisma,
+    const again = contextOf(userId, {
       checkpoint: first.checkpoints.at(-1) as Prisma.JsonValue,
     });
 
@@ -362,7 +390,7 @@ describe('the ai.enrich handler', () => {
   it('records what every reply used, the corrective one included', async () => {
     const userId = await store(['MUG', 'Mug [llm:malformed-once]']);
     const enrich = vi.spyOn(llm, 'enrich');
-    const { context, usages } = recordingContext({ userId, client: prisma });
+    const { context, usages } = contextOf(userId);
 
     await handler.run(context, { skus: ['MUG'] });
 
@@ -390,7 +418,7 @@ describe('the ai.enrich handler', () => {
   // so the attempt fails and the job's retries are what wait (A22).
   it('fails the attempt when the model is down, and writes nothing', async () => {
     const userId = await store(['LAMP', 'Lamp [llm:down]'], ['SOFA', 'Sofa']);
-    const { context, usages } = recordingContext({ userId, client: prisma });
+    const { context, usages } = contextOf(userId);
 
     const failed = await handler
       .run(context, { skus: ['LAMP', 'SOFA'] })
@@ -409,7 +437,7 @@ describe('the ai.enrich handler', () => {
   it('records nothing for a request the model refused as busy', async () => {
     // Its own product: the fake refuses each busy product once a process.
     const userId = await store(['STOOL', 'Stool [llm:busy]']);
-    const { context, usages } = recordingContext({ userId, client: prisma });
+    const { context, usages } = contextOf(userId);
 
     await expect(handler.run(context, { skus: ['STOOL'] })).rejects.toThrow(
       JobRateLimitedError,
@@ -431,6 +459,257 @@ describe('the ai.enrich handler', () => {
       status: 'FAILED',
       category: null,
       tags: [],
+    });
+  });
+
+  // What one account may send the model in a month, and the whole server in a
+  // day (BILLING_SPEC B6): asked before a request, never after.
+  describe('what the model may spend', () => {
+    const { period } = monthOf(new Date());
+    const usedThisMonth = (userId: string) => allowance.usedThisMonth(userId);
+
+    const hasUsed = (userId: string, used: number) =>
+      prisma.usageCounter.create({
+        data: { userId, period, metric: AI_PRODUCTS, used },
+      });
+
+    const quotaOf = (jobId: string) =>
+      prisma.sideEffect.findMany({ where: { jobId, kind: 'quota' } });
+
+    // A job of its own, so nothing an earlier run counted lets it through.
+    const runAnew = async (userId: string, skus: string[]) => {
+      const jobId = await newJob(userId);
+
+      return {
+        jobId,
+        result: await handler.run(contextOf(userId, { jobId }).context, {
+          skus,
+        }),
+      };
+    };
+
+    it('counts the products it sends, once, though the job runs again after a busy model', async () => {
+      const userId = await store(
+        ['MUG', 'Mug'],
+        ['GADGET', 'Gadget [llm:off-taxonomy]'],
+      );
+      const real = llm.enrich.bind(llm);
+
+      vi.spyOn(llm, 'enrich')
+        .mockImplementationOnce(real)
+        .mockRejectedValueOnce(new LlmRateLimitError(1000));
+      const skus = ['MUG', 'GADGET'];
+      const first = contextOf(userId);
+
+      await expect(handler.run(first.context, { skus })).rejects.toBeInstanceOf(
+        JobRateLimitedError,
+      );
+      await handler.run(
+        contextOf(userId, {
+          checkpoint: first.checkpoints.at(-1) as Prisma.JsonValue,
+        }).context,
+        { skus },
+      );
+
+      expect(await usedThisMonth(userId)).toBe(2);
+      expect(await quotaOf(jobs.get(userId)!)).toMatchObject([
+        {
+          effectKey: `${jobs.get(userId)}:quota`,
+          detail: { metric: AI_PRODUCTS, period, amount: 2 },
+        },
+      ]);
+    });
+
+    it('counts no product already enriched from the text it has', async () => {
+      const userId = await store(['MUG', 'Mug'], ['CUP', 'Cup']);
+
+      await runAnew(userId, ['MUG']);
+      await runAnew(userId, ['MUG', 'CUP']);
+
+      expect(await usedThisMonth(userId)).toBe(2);
+    });
+
+    it('refuses a batch the allowance cannot hold, whole, asking the model nothing', async () => {
+      const userId = await store(['MUG', 'Mug'], ['CUP', 'Cup']);
+      const enrich = vi.spyOn(llm, 'enrich');
+
+      await hasUsed(userId, 99);
+      const { jobId, result } = await runAnew(userId, ['MUG', 'CUP']);
+
+      expect(result).toMatchObject({ enriched: 0, failed: 2 });
+      expect(enrich).not.toHaveBeenCalled();
+      expect(await stored(userId)).toMatchObject({
+        MUG: {
+          status: 'FAILED',
+          error: expect.stringMatching(
+            /^The Free plan's AI allowance is used: 100 products a month, 99 used, this batch needs 2\. It resets on 1 [A-Z][a-z]+ \d{4} \(00:00 UTC\)$/,
+          ),
+        },
+        CUP: { status: 'FAILED' },
+      });
+      expect(await usedThisMonth(userId)).toBe(99);
+      expect(await quotaOf(jobId)).toEqual([]);
+    });
+
+    it('takes the last of the allowance', async () => {
+      const userId = await store(['MUG', 'Mug'], ['CUP', 'Cup']);
+
+      await hasUsed(userId, 98);
+
+      expect((await runAnew(userId, ['MUG', 'CUP'])).result).toMatchObject({
+        enriched: 2,
+      });
+      expect(await usedThisMonth(userId)).toBe(100);
+    });
+
+    it("gives a Pro account Pro's allowance", async () => {
+      const userId = await store(['MUG', 'Mug']);
+
+      await putOnPlan(prisma, userId, 'PRO');
+      await hasUsed(userId, 150);
+
+      expect((await runAnew(userId, ['MUG'])).result).toMatchObject({
+        enriched: 1,
+      });
+    });
+
+    it("refuses every batch once the day's budget is spent, leaving the allowance alone", async () => {
+      const userId = await store(['MUG', 'Mug']);
+      const enrich = vi.spyOn(llm, 'enrich');
+
+      vi.spyOn(allowance, 'budgetSpent').mockResolvedValue(true);
+      await runAnew(userId, ['MUG']);
+
+      expect(enrich).not.toHaveBeenCalled();
+      expect((await stored(userId)).MUG).toMatchObject({
+        status: 'FAILED',
+        error:
+          "Relay's AI budget for today is spent; name the product again after 00:00 UTC",
+      });
+      expect(await usedThisMonth(userId)).toBe(0);
+    });
+
+    // B6: a batch the budget refuses does not use the allowance, though an
+    // earlier attempt took it before meeting a busy model.
+    it('gives back what an earlier attempt counted when the budget then refuses the batch', async () => {
+      const userId = await store(['MUG', 'Mug'], ['CUP', 'Cup']);
+      const skus = ['MUG', 'CUP'];
+      const first = contextOf(userId);
+
+      vi.spyOn(llm, 'enrich').mockRejectedValueOnce(
+        new LlmRateLimitError(1000),
+      );
+      vi.spyOn(allowance, 'budgetSpent')
+        .mockResolvedValueOnce(false)
+        .mockResolvedValue(true);
+
+      await expect(handler.run(first.context, { skus })).rejects.toBeInstanceOf(
+        JobRateLimitedError,
+      );
+      expect(await usedThisMonth(userId)).toBe(2);
+
+      await handler.run(
+        contextOf(userId, {
+          checkpoint: first.checkpoints.at(-1) as Prisma.JsonValue,
+        }).context,
+        { skus },
+      );
+
+      expect(await usedThisMonth(userId)).toBe(0);
+      expect(await quotaOf(jobs.get(userId)!)).toEqual([]);
+      expect((await stored(userId)).MUG).toMatchObject({ status: 'FAILED' });
+    });
+
+    // The first request was answered, and paid for: what it counted stays
+    // counted though the budget refuses the corrective request's next try.
+    it('keeps what an earlier attempt counted once the model answered it', async () => {
+      const userId = await store(
+        ['MUG', 'Mug'],
+        ['GADGET', 'Gadget [llm:off-taxonomy]'],
+      );
+      const skus = ['MUG', 'GADGET'];
+      const real = llm.enrich.bind(llm);
+      const first = contextOf(userId);
+
+      vi.spyOn(llm, 'enrich')
+        .mockImplementationOnce(real)
+        .mockRejectedValueOnce(new LlmRateLimitError(1000));
+      vi.spyOn(allowance, 'budgetSpent')
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(false)
+        .mockResolvedValue(true);
+
+      await expect(handler.run(first.context, { skus })).rejects.toBeInstanceOf(
+        JobRateLimitedError,
+      );
+      await handler.run(
+        contextOf(userId, {
+          checkpoint: first.checkpoints.at(-1) as Prisma.JsonValue,
+        }).context,
+        { skus },
+      );
+
+      expect(await usedThisMonth(userId)).toBe(2);
+      expect(await stored(userId)).toMatchObject({
+        MUG: { status: 'READY' },
+        GADGET: {
+          status: 'FAILED',
+          error: expect.stringMatching(/^Relay's AI budget for today is spent/),
+        },
+      });
+    });
+
+    // Anthropic may answer, and bill, a request after the worker stopped
+    // waiting: counted at its worst, it cannot slip past the day's budget.
+    it('records a request that timed out at the most it could have cost, and keeps what it counted', async () => {
+      const userId = await store(['MUG', 'Mug']);
+      const worstCase = { tokensIn: 3_000, tokensOut: 16_000 };
+      const first = contextOf(userId);
+
+      vi.spyOn(llm, 'enrich').mockRejectedValueOnce(
+        new LlmTimeoutError(worstCase, 60_000),
+      );
+
+      await expect(
+        handler.run(first.context, { skus: ['MUG'] }),
+      ).rejects.toBeInstanceOf(LlmTimeoutError);
+      expect(first.usages).toEqual([
+        {
+          ...worstCase,
+          estimatedCostUsd: estimateCostUsd(llm.price, worstCase),
+        },
+      ]);
+
+      // The next attempt meets a spent budget: what the timed-out request
+      // counted stays counted, as for a request that was answered.
+      vi.spyOn(allowance, 'budgetSpent').mockResolvedValue(true);
+      await handler.run(contextOf(userId).context, { skus: ['MUG'] });
+
+      expect(await usedThisMonth(userId)).toBe(1);
+    });
+
+    // The first request may spend the day's last cent; the corrective one
+    // would be paid for too.
+    it('asks the budget again before the corrective request', async () => {
+      const userId = await store(
+        ['MUG', 'Mug'],
+        ['GADGET', 'Gadget [llm:off-taxonomy]'],
+      );
+      const enrich = vi.spyOn(llm, 'enrich');
+
+      vi.spyOn(allowance, 'budgetSpent')
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(true);
+      await runAnew(userId, ['MUG', 'GADGET']);
+
+      expect(enrich).toHaveBeenCalledOnce();
+      expect(await stored(userId)).toMatchObject({
+        MUG: { status: 'READY' },
+        GADGET: {
+          status: 'FAILED',
+          error: expect.stringMatching(/^Relay's AI budget for today is spent/),
+        },
+      });
     });
   });
 

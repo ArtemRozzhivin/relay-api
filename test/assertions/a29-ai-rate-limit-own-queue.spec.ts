@@ -85,10 +85,20 @@ describe("A29 · the AI queue's rate limit slows only its own jobs", () => {
     const starts = ai
       .map(({ startedAt }) => startedAt!.getTime())
       .sort((a, b) => a - b);
-    const gaps = starts.slice(1).map((start, n) => start - starts[n]);
+    const releases = (
+      await Promise.all(
+        aiJobs.map((jobId) => harness.releasedAt(jobId, AI_QUEUE)),
+      )
+    )
+      .map((at) => at!)
+      .sort((a, b) => a - b);
+    const gaps = releases.slice(1).map((at, n) => at - releases[n]!);
 
-    // A window of slack under the full one: the limiter's key expires in
-    // Redis, which answers in its own time.
+    // Timed where the limiter acts, as each entry became active, not at the
+    // claim: the first claim after the worker starts pays its cold start,
+    // about 40 ms on a laptop and over 100 on CI, which narrowed the first
+    // gap by as much. A window of slack under the full one: the limiter's
+    // key expires in Redis, which answers in its own time.
     expect(Math.min(...gaps)).toBeGreaterThanOrEqual(LIMIT_WINDOW_MS - 100);
 
     // All within the first window: no limiter held any of them back, where on

@@ -16,7 +16,7 @@ describe('A15 · the same file submitted twice is one import', () => {
     harness = await RelayHarness.create();
     await harness.startApi();
     harness.startWorker();
-    account = await harness.signUp('a15');
+    account = await harness.signUp('a15', 'PRO');
   });
 
   afterAll(() => harness.stop());

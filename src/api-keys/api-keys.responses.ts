@@ -11,6 +11,11 @@ export const apiKeyView = z
     createdAt: instant,
     lastUsedAt: instant.nullable(),
     revokedAt: instant.nullable(),
+    disabledAt: instant
+      .nullable()
+      .describe(
+        "When the account's plan switched the key off; an upgrade switches it back on",
+      ),
   })
   .strict();
 

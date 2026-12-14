@@ -37,6 +37,8 @@ x-app: &app
     AWS_ACCESS_KEY_ID: load-box-none
     AWS_SECRET_ACCESS_KEY: load-box-none
     LLM_PROVIDER: fake
+    # The load runs MOCK and CHARGE, which the API takes only when told to.
+    TEST_JOB_TYPES: 'true'
     # The app's defaults unless a run sets them (load/ceiling.sh raises them
     # to see what binds after the worker's slots). Only workers read the
     # concurrency.

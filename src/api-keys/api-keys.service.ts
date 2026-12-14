@@ -4,10 +4,13 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import type { Prisma } from '../generated/prisma/client.js';
 import { lockAccount } from '../prisma/account-lock.js';
 import {
+  ApiKeySwitchedOffError,
   ApiKeyNotFoundError,
   ApiKeysDisabledError,
   TooManyApiKeysError,
 } from '../common/errors/app-error.js';
+import { EntitlementsService } from '../billing/entitlements.service.js';
+import { PLAN_NAMES } from '../billing/plans.js';
 import type { ApiEnv } from '../config/env.schema.js';
 import { toPage } from '../common/pagination/cursor.js';
 import { hashApiKey, mintApiKey } from './api-key-secret.js';
@@ -17,11 +20,6 @@ import type {
   ListAllApiKeysQuery,
   RevokeMatchingInput,
 } from './api-keys.schema.js';
-
-// One system per seller, and one key to account for. Rotating it means
-// revoking the old key before making the new one, so the seller's script is
-// without a key in between.
-const MAX_UNREVOKED = 1;
 
 // How far behind a key's lastUsedAt may be: a key in a tight loop writes it
 // once a minute, not once a request.
@@ -37,6 +35,7 @@ const VIEW = {
   createdAt: true,
   lastUsedAt: true,
   revokedAt: true,
+  disabledAt: true,
 } satisfies Prisma.ApiKeySelect;
 
 @Injectable()
@@ -46,6 +45,7 @@ export class ApiKeysService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly config: ConfigService<ApiEnv, true>,
+    private readonly entitlements: EntitlementsService,
   ) {}
 
   /**
@@ -55,8 +55,10 @@ export class ApiKeysService {
    * this call and nowhere else, and never stored (A26).
    * @throws ApiKeysDisabledError (403) when the operator has turned API keys
    * off.
-   * @throws TooManyApiKeysError (429) when the caller already holds an
-   * unrevoked key.
+   * @throws TooManyApiKeysError (429) when the caller already holds as many
+   * switched-on keys as the plan allows (BILLING_SPEC B5). On Free that is
+   * one: rotating it means revoking the old key before making the new one. A
+   * key the plan disabled does not count, since it lets nothing in.
    */
   async create(userId: string, { name, scopes }: CreateApiKeyInput) {
     if (!this.config.get('API_KEYS_ENABLED', { infer: true })) {
@@ -67,15 +69,20 @@ export class ApiKeysService {
 
     const created = await this.prisma.$transaction(async (tx) => {
       // Counted under the account's lock, so two requests at once cannot both
-      // make the account's key (D32).
+      // take the plan's last place (D32), and a plan change cannot land
+      // between the count and the write.
       await lockAccount(tx, userId);
 
-      const unrevoked = await tx.apiKey.count({
-        where: { userId, revokedAt: null },
+      const { plan, apiKeys: limit } = await this.entitlements.limitsOf(
+        userId,
+        tx,
+      );
+      const switchedOn = await tx.apiKey.count({
+        where: { userId, revokedAt: null, disabledAt: null },
       });
 
-      if (unrevoked >= MAX_UNREVOKED) {
-        throw new TooManyApiKeysError(MAX_UNREVOKED);
+      if (switchedOn >= limit) {
+        throw new TooManyApiKeysError(limit, PLAN_NAMES[plan]);
       }
 
       return tx.apiKey.create({
@@ -94,6 +101,9 @@ export class ApiKeysService {
    * without a restart (A25).
    *
    * @throws ApiKeysDisabledError (403) while the operator has keys turned off.
+   * @throws ApiKeySwitchedOffError (403) when the account's plan switched this
+   * key off (BILLING_SPEC B5): a different answer from an unknown key's, since
+   * its owner can switch it back on by upgrading.
    */
   async authenticate(key: string) {
     if (!this.config.get('API_KEYS_ENABLED', { infer: true })) {
@@ -106,6 +116,7 @@ export class ApiKeysService {
         id: true,
         scopes: true,
         revokedAt: true,
+        disabledAt: true,
         lastUsedAt: true,
         user: { select: { id: true, email: true, role: true } },
       },
@@ -113,6 +124,10 @@ export class ApiKeysService {
 
     if (!found || found.revokedAt !== null) {
       return null;
+    }
+
+    if (found.disabledAt !== null) {
+      throw new ApiKeySwitchedOffError();
     }
 
     this.noteUse(found.id, found.lastUsedAt);

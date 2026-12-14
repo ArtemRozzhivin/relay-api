@@ -6,7 +6,10 @@ import type { Server } from 'node:http';
 import request from 'supertest';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { logIn, registerAndLogin, startApp } from '../support/http.js';
-import { deleteUsers } from '../support/db.js';
+import { deleteUsers, putOnPlan } from '../support/db.js';
+import { EntitlementsService } from '../../src/billing/entitlements.service.js';
+import { PLAN_LIMITS } from '../../src/billing/plans.js';
+import type { Plan } from '../../src/generated/prisma/enums.js';
 
 // The keys a seller's own system uses instead of a login (§6.3f): made with
 // the secret shown once, listed without it, and revoked for good.
@@ -66,6 +69,7 @@ describe('API keys over HTTP', () => {
       createdAt: expect.any(String),
       lastUsedAt: null,
       revokedAt: null,
+      disabledAt: null,
     });
 
     const row = await prisma.apiKey.findUniqueOrThrow({
@@ -152,7 +156,7 @@ describe('API keys over HTTP', () => {
 
     expect(body.error.code).toBe('TOO_MANY_API_KEYS');
     expect(body.error.message).toBe(
-      'An account can have one unrevoked API key; revoke it to make another',
+      'The Free plan allows one API key; revoke it to make another',
     );
     expect(await prisma.apiKey.count({ where: { userId } })).toBe(1);
 
@@ -204,6 +208,118 @@ describe('API keys over HTTP', () => {
         randomUUID(),
       ),
     ).rejects.toThrow(/ApiKey_has_a_scope/);
+  });
+
+  // What a plan allows, and what a change of plan does to the keys an account
+  // already has (BILLING_SPEC B5).
+  describe("the plan's limit", () => {
+    // What the billing sync does when Stripe says the plan changed.
+    const changePlan = (userId: string, plan: Plan) =>
+      prisma.$transaction(async (tx) => {
+        await putOnPlan(tx, userId, plan);
+
+        return app.get(EntitlementsService).applyPlan(userId, tx);
+      });
+
+    const readJobs = (key: string) =>
+      request(server).get('/jobs').set('Authorization', `Bearer ${key}`);
+
+    // Made one after another, so their order by age is the order made.
+    const makeKeys = async (token: string, count: number) => {
+      const keys: { id: string; key: string }[] = [];
+
+      for (let n = 0; n < count; n += 1) {
+        const { body } = await make(token, {
+          name: `Key ${n}`,
+          scopes: ['read'],
+        }).expect(201);
+
+        keys.push({ id: body.data.id, key: body.data.key });
+      }
+
+      return keys;
+    };
+
+    it("holds a Pro account to Pro's five, naming the plan", async () => {
+      const { token, userId } = await register('pro');
+
+      await putOnPlan(prisma, userId, 'PRO');
+      await makeKeys(token, PLAN_LIMITS.PRO.apiKeys);
+
+      const { body } = await make(token).expect(429);
+
+      expect(body.error.message).toBe(
+        'The Pro plan allows 5 API keys; revoke one to make another',
+      );
+    });
+
+    it('switches off all but the oldest key on a downgrade, and back on on an upgrade', async () => {
+      const { token, userId } = await register('downgrade');
+
+      await putOnPlan(prisma, userId, 'PRO');
+      const [oldest, second, third] = await makeKeys(token, 3);
+
+      expect(await changePlan(userId, 'FREE')).toEqual({
+        enabled: 0,
+        disabled: 2,
+      });
+
+      await readJobs(oldest!.key).expect(200);
+      const { body: refused } = await readJobs(second!.key).expect(403);
+      expect(refused.error.code).toBe('API_KEY_DISABLED');
+
+      const { body: listed } = await list(token).expect(200);
+      expect(
+        Object.fromEntries(
+          (listed.data as { id: string; disabledAt: string | null }[]).map(
+            ({ id, disabledAt }) => [id, disabledAt !== null],
+          ),
+        ),
+      ).toEqual({ [oldest!.id]: false, [second!.id]: true, [third!.id]: true });
+
+      // Nothing deleted, and a disabled key does not count against Free's one.
+      expect(await prisma.apiKey.count({ where: { userId } })).toBe(3);
+      await make(token).expect(429);
+      await revoke(token, third!.id).expect(200);
+
+      expect(await changePlan(userId, 'PRO')).toEqual({
+        enabled: 1,
+        disabled: 0,
+      });
+      await readJobs(second!.key).expect(200);
+      await readJobs(third!.key).expect(401);
+    });
+
+    // Every sync applies the plan, changed or not. Ranked by age alone, the
+    // second would switch the replaced key's successor off and an old one on.
+    it('keeps the key that replaced a revoked one on through a sync of the same plan', async () => {
+      const { token, userId } = await register('replaced');
+
+      await putOnPlan(prisma, userId, 'PRO');
+      const [oldest, second] = await makeKeys(token, 3);
+
+      await changePlan(userId, 'FREE');
+      await revoke(token, oldest!.id).expect(200);
+      const [replacement] = await makeKeys(token, 1);
+
+      expect(await changePlan(userId, 'FREE')).toEqual({
+        enabled: 0,
+        disabled: 0,
+      });
+      await readJobs(replacement!.key).expect(200);
+      await readJobs(second!.key).expect(403);
+    });
+
+    it('changes nothing when the plan already allows every key', async () => {
+      const { token, userId } = await register('unchanged');
+
+      await makeKeys(token, 1);
+
+      expect(await changePlan(userId, 'FREE')).toEqual({
+        enabled: 0,
+        disabled: 0,
+      });
+    });
   });
 
   // POST /admin/api-keys/revoke: the operator's, across accounts.

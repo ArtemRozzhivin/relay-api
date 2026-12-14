@@ -6,6 +6,7 @@ import { ProductsService } from '../../../products/products.service.js';
 import {
   LLM_PROVIDER,
   LlmRateLimitError,
+  LlmTimeoutError,
   estimateCostUsd,
   type EnrichmentInput,
   type LlmProvider,
@@ -18,11 +19,28 @@ import {
 } from '../../../enrichment/enrichment-reply.js';
 import { isEnrichedForCurrentText } from '../../../products/product-state.js';
 import { ProductTally } from '../product-tally.js';
+import {
+  AiAllowanceService,
+  type AllowanceAnswer,
+} from '../../../billing/ai-allowance.service.js';
+import { PLAN_NAMES } from '../../../billing/plans.js';
 
 type Target = Awaited<ReturnType<ProductsService['forEnrichment']>>[number];
 
 const correctionFor = (problems: Map<string, string>) =>
   [...problems].map(([sku, problem]) => `${sku}: ${problem}`).join('\n');
+
+// Why a product was not sent to the model (BILLING_SPEC B6). Recorded as its
+// enrichment error, so a seller reads it on the product, and the product is
+// asked again the next time it is named.
+const BUDGET_SPENT =
+  "Relay's AI budget for today is spent; name the product again after 00:00 UTC";
+
+const allowanceUsed = (
+  { plan, limit, used, resetsAt }: Extract<AllowanceAnswer, { taken: false }>,
+  amount: number,
+) =>
+  `The ${PLAN_NAMES[plan]} plan's AI allowance is used: ${limit} products a month, ${used} used, this batch needs ${amount}. It resets on ${resetsAt.toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })} (00:00 UTC)`;
 
 @Injectable()
 export class AiEnrichJobHandler extends JobHandler<PayloadOf<'ai.enrich'>> {
@@ -33,6 +51,7 @@ export class AiEnrichJobHandler extends JobHandler<PayloadOf<'ai.enrich'>> {
   constructor(
     @Inject(LLM_PROVIDER) private readonly llm: LlmProvider,
     private readonly products: ProductsService,
+    private readonly allowance: AiAllowanceService,
   ) {
     super();
   }
@@ -87,6 +106,38 @@ export class AiEnrichJobHandler extends JobHandler<PayloadOf<'ai.enrich'>> {
       void context.reportProgress({ processed: handled, total: todo.length });
     };
 
+    const foundSkus = new Set(found.map(({ sku }) => sku));
+
+    const summary = () => ({
+      requested: requested.length,
+      // Across this job's attempts: a 429 on the corrective request runs the
+      // job again, and that run skips what the first answer recorded.
+      enriched: tally.count('enriched'),
+      failed: tally.count('failed'),
+      superseded: tally.count('superseded'),
+      // Ready before this job got to it — not by any attempt of its own.
+      alreadyReady: found.filter(
+        (product) =>
+          isEnrichedForCurrentText(product) && !tally.has(product.id),
+      ).length,
+      notFound: requested.filter((sku) => !foundSkus.has(sku)),
+    });
+
+    // The whole batch is refused or none of it: what the model is not asked
+    // about fails with the reason, and costs neither the bill nor the
+    // account's allowance.
+    const refused = await this.refusal(context, todo.length);
+
+    if (refused !== undefined) {
+      context.log(`not asking the model: ${refused}`);
+
+      for (const product of todo) {
+        await record(product, { problem: refused });
+      }
+
+      return summary();
+    }
+
     const first = await this.ask(context, todo);
 
     // Before the corrective request, not after it: a 429 on that request runs
@@ -100,37 +151,59 @@ export class AiEnrichJobHandler extends JobHandler<PayloadOf<'ai.enrich'>> {
     }
 
     const again = todo.filter(({ sku }) => first.problems.has(sku));
-    const second = await this.ask(
-      context,
-      again,
-      correctionFor(first.problems),
-    );
 
-    for (const product of again) {
-      const answer = second.answers.get(product.sku);
-
-      await record(
-        product,
-        answer ? { answer } : { problem: second.problems.get(product.sku)! },
+    // Asked again before the corrective request: it costs money too, and the
+    // first may have spent the day's last of it. Its products were counted
+    // against the allowance with the first.
+    if (again.length > 0 && (await this.allowance.budgetSpent())) {
+      for (const product of again) {
+        await record(product, { problem: BUDGET_SPENT });
+      }
+    } else {
+      const second = await this.ask(
+        context,
+        again,
+        correctionFor(first.problems),
       );
+
+      for (const product of again) {
+        const answer = second.answers.get(product.sku);
+
+        await record(
+          product,
+          answer ? { answer } : { problem: second.problems.get(product.sku)! },
+        );
+      }
     }
 
-    const foundSkus = new Set(found.map(({ sku }) => sku));
+    return summary();
+  }
 
-    return {
-      requested: requested.length,
-      // Across this job's attempts: a 429 on the corrective request runs the
-      // job again, and that run skips what the first answer recorded.
-      enriched: tally.count('enriched'),
-      failed: tally.count('failed'),
-      superseded: tally.count('superseded'),
-      // Ready before this job got to it — not by any attempt of its own.
-      alreadyReady: found.filter(
-        (product) =>
-          isEnrichedForCurrentText(product) && !tally.has(product.id),
-      ).length,
-      notFound: requested.filter((sku) => !foundSkus.has(sku)),
-    };
+  /**
+   * Why the model may not be asked about `amount` products, or `undefined`
+   * when it may (B6). The server's budget first: a batch it refuses leaves
+   * the account's allowance alone, and gets back what an earlier attempt took
+   * if the model never answered it. A batch this job already counted, on an
+   * earlier attempt, is not counted again.
+   */
+  private async refusal(context: JobContext, amount: number) {
+    if (amount === 0) {
+      return undefined;
+    }
+
+    if (await this.allowance.budgetSpent()) {
+      await this.allowance.giveBack(context.userId, context.jobId);
+
+      return BUDGET_SPENT;
+    }
+
+    const answer = await this.allowance.take(
+      context.userId,
+      context.jobId,
+      amount,
+    );
+
+    return answer.taken ? undefined : allowanceUsed(answer, amount);
   }
 
   /**
@@ -139,7 +212,8 @@ export class AiEnrichJobHandler extends JobHandler<PayloadOf<'ai.enrich'>> {
    * was wrong with the reply before. Asks nothing about no products.
    *
    * @throws JobRateLimitedError when the provider is busy, or anything else
-   * the provider throws, which fails the attempt.
+   * the provider throws, which fails the attempt. A request that timed out is
+   * recorded first, at the most it could have cost.
    */
   private async ask(
     context: JobContext,
@@ -170,6 +244,16 @@ export class AiEnrichJobHandler extends JobHandler<PayloadOf<'ai.enrich'>> {
         ...(correction === undefined ? {} : { correction }),
       });
     } catch (error) {
+      // Answered and billed, it may be, after the wait was given up: counted
+      // at its worst, the day's budget holds whatever Anthropic charges (B6),
+      // and the allowance it took is not given back.
+      if (error instanceof LlmTimeoutError) {
+        await context.recordModelUsage({
+          ...error.worstCase,
+          estimatedCostUsd: estimateCostUsd(this.llm.price, error.worstCase),
+        });
+      }
+
       // A busy model pauses the queue rather than failing the attempt.
       throw error instanceof LlmRateLimitError
         ? new JobRateLimitedError(error.retryAfterMs)

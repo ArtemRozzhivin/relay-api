@@ -20,7 +20,7 @@ describe('A14 · an import killed mid-file resumes from its checkpoint', () => {
   beforeAll(async () => {
     harness = await RelayHarness.create();
     await harness.startApi();
-    account = await harness.signUp('a14');
+    account = await harness.signUp('a14', 'PRO');
   });
 
   afterAll(() => harness.stop());

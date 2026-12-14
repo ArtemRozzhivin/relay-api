@@ -14,6 +14,7 @@ import { outboxEntry } from '../delivery/job-queue.js';
 import { pipelineKey } from './pipeline-keys.js';
 import { UNFINISHED_STATUSES } from './job-statuses.js';
 import { chunked } from '../../common/collections/chunked.js';
+import { addToDaySpend } from '../../billing/ai-allowance.service.js';
 
 const FINISHED: ReadonlySet<unknown> = new Set<JobStatus>([
   'SUCCEEDED',
@@ -367,22 +368,29 @@ export class JobTransitionService {
   }
 
   /**
-   * Adds one reply's usage to the job's totals. No lease and no status: what a
-   * stale attempt spent was spent, and an increment overwrites nobody's value.
-   * Postgres rounds the cost to the millionth of a dollar.
+   * Adds one reply's usage to the job's totals, and its cost to the server's
+   * spend for the UTC day, which `AI_DAILY_BUDGET_USD` is checked against
+   * (BILLING_SPEC B6). No lease and no status: what a stale attempt spent was
+   * spent, and an increment overwrites nobody's value. Postgres rounds the
+   * cost to the millionth of a dollar.
    */
   async addModelUsage(
     jobId: string,
     { tokensIn, tokensOut, estimatedCostUsd }: ModelUsage,
+    now = new Date(),
   ) {
-    await this.prisma.job.updateMany({
-      where: { id: jobId },
-      data: {
-        tokensIn: { increment: tokensIn },
-        tokensOut: { increment: tokensOut },
-        estimatedCostUsd: { increment: estimatedCostUsd },
-      },
-    });
+    // One transaction: the day's spend and the job's never disagree (B6).
+    await this.prisma.$transaction([
+      this.prisma.job.updateMany({
+        where: { id: jobId },
+        data: {
+          tokensIn: { increment: tokensIn },
+          tokensOut: { increment: tokensOut },
+          estimatedCostUsd: { increment: estimatedCostUsd },
+        },
+      }),
+      addToDaySpend(this.prisma, estimatedCostUsd, now),
+    ]);
   }
 
   // The attempt stopped for a reason that is not the job's: the worker is

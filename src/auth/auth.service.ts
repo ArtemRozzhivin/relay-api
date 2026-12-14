@@ -9,6 +9,18 @@ import {
   InvalidCredentialsError,
 } from '../common/errors/app-error.js';
 import { isUniqueViolation } from '../prisma/unique-violation.js';
+import type { Prisma } from '../generated/prisma/client.js';
+
+// What a client is shown of an account, named field by field rather than all
+// but the password hash: a column added to User later, its Stripe customer
+// say, stays out of every answer until it is named here.
+const USER_VIEW = {
+  id: true,
+  email: true,
+  role: true,
+  createdAt: true,
+  updatedAt: true,
+} satisfies Prisma.UserSelect;
 
 @Injectable()
 export class AuthService {
@@ -20,16 +32,17 @@ export class AuthService {
   ) {}
 
   async signIn({ email, password }: LoginInput) {
-    const user = await this.dbService.user.findUnique({ where: { email } });
+    const user = await this.dbService.user.findUnique({
+      where: { email },
+      select: { ...USER_VIEW, passwordHash: true },
+    });
 
     if (!user) {
       throw new InvalidCredentialsError();
     }
 
-    const verify = await this.passwordService.verify(
-      password,
-      user.passwordHash,
-    );
+    const { passwordHash, ...view } = user;
+    const verify = await this.passwordService.verify(password, passwordHash);
 
     if (!verify) {
       throw new InvalidCredentialsError();
@@ -40,10 +53,8 @@ export class AuthService {
     const accessToken = await this.jwtService.signAsync(payload);
     const refreshToken = await this.tokenService.issueRefreshToken(user.id);
 
-    const { passwordHash: _passwordHash, ...rest } = user;
-
     return {
-      user: rest,
+      user: view,
       accessToken,
       refreshToken,
     };
@@ -58,9 +69,7 @@ export class AuthService {
           email,
           passwordHash,
         },
-        omit: {
-          passwordHash: true,
-        },
+        select: USER_VIEW,
       });
 
       return user;
@@ -77,7 +86,7 @@ export class AuthService {
 
     const user = await this.dbService.user.findUnique({
       where: { id: result.userId },
-      omit: { passwordHash: true },
+      select: { id: true, email: true, role: true },
     });
 
     if (!user) {

@@ -1,7 +1,8 @@
 import { Module, StandardSchemaValidationPipe } from '@nestjs/common';
-import { ConfigModule, ConfigService } from '@nestjs/config';
+import { ConfigService } from '@nestjs/config';
 import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR, APP_PIPE } from '@nestjs/core';
 import { apiEnvSchema, type ApiEnv } from './config/env.schema.js';
+import { validatedConfig } from './config/validated-config.js';
 import { PrismaModule } from './prisma/prisma.module.js';
 import { RedisModule } from './redis/redis.module.js';
 import { HealthModule } from './health/health.module.js';
@@ -11,6 +12,7 @@ import { EventsModule } from './events/events.module.js';
 import { UploadsModule } from './uploads/uploads.module.js';
 import { ProductsModule } from './products/products.module.js';
 import { ApiKeysModule } from './api-keys/api-keys.module.js';
+import { BillingApiModule } from './billing/billing-api.module.js';
 import { BullModule } from '@nestjs/bullmq';
 import { ThrottlerModule } from '@nestjs/throttler';
 import { DomainExceptionFilter } from './common/filters/domain-exception.filter.js';
@@ -30,12 +32,7 @@ import { ApiKeyGuard } from './api-keys/api-key.guard.js';
 
 @Module({
   imports: [
-    ConfigModule.forRoot({
-      isGlobal: true,
-      cache: true,
-      envFilePath: ['.env'],
-      validationSchema: apiEnvSchema,
-    }),
+    validatedConfig(apiEnvSchema),
     LoggerModule.forRootAsync({
       inject: [ConfigService],
       useFactory: buildLoggerParams,
@@ -60,6 +57,7 @@ import { ApiKeyGuard } from './api-keys/api-key.guard.js';
     UploadsModule,
     ProductsModule,
     ApiKeysModule,
+    BillingApiModule,
   ],
   providers: [
     HttpMetrics,

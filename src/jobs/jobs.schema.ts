@@ -5,6 +5,7 @@ import { UPLOAD_KEY_PATTERN } from '../storage/object-keys.js';
 import { cursorParam, limitParam } from '../common/pagination/cursor.js';
 import { storableText } from '../common/validation/storable-text.js';
 import { SKU_MAX_LENGTH } from '../products/products.schema.js';
+import { sharedEnvSchema } from '../config/env.schema.js';
 
 // The payload schemas tolerate unknown keys: the worker re-parses the stored
 // payload (§6.4), and a job written by a newer deploy can reach an older worker.
@@ -59,7 +60,9 @@ export const chargePayloadSchema = z.object({
 
 const maxAttemptsSchema = z.coerce.number().int().min(1).max(20).default(5);
 
-export const submitJobSchema = z.discriminatedUnion('type', [
+// The engine's test types: a test sets how long a MOCK runs and how often it
+// fails, and CHARGE writes the side effect A3 counts. No seller needs either.
+const testJobs = [
   z
     .object({
       type: z.literal('MOCK'),
@@ -74,6 +77,9 @@ export const submitJobSchema = z.discriminatedUnion('type', [
       maxAttempts: maxAttemptsSchema,
     })
     .strict(),
+] as const;
+
+const productJobs = [
   z
     .object({
       type: z.literal('import.csv'),
@@ -95,9 +101,43 @@ export const submitJobSchema = z.discriminatedUnion('type', [
       maxAttempts: maxAttemptsSchema,
     })
     .strict(),
+] as const;
+
+// Every type a job can be submitted as, the test types included: the types
+// below are drawn from it, so the worker has a handler for every job a test
+// can make.
+const anySubmittedJob = z.discriminatedUnion('type', [
+  ...testJobs,
+  ...productJobs,
 ]);
 
-export type SubmitJobInput = z.infer<typeof submitJobSchema>;
+export type SubmitJobInput = z.infer<typeof anySubmittedJob>;
+
+// Whether the API takes MOCK and CHARGE (`TEST_JOB_TYPES`, §2, §11). Read as
+// this module loads, because the schema below is handed to a decorator, which
+// runs at import, before ConfigModule has started; each entry point loads .env
+// first (load-env.ts). Parsed by the env schema, so it reads the value as
+// ConfigModule then checks it.
+const TEST_JOB_TYPES = sharedEnvSchema.shape.TEST_JOB_TYPES.parse(
+  process.env.TEST_JOB_TYPES,
+);
+
+type SubmittableJob = (typeof testJobs)[number] | (typeof productJobs)[number];
+
+// The types this API takes. Both lists below are drawn from it, so they cannot
+// disagree about whether the test types are on.
+const submittable: readonly [SubmittableJob, ...SubmittableJob[]] =
+  TEST_JOB_TYPES ? [...testJobs, ...productJobs] : productJobs;
+
+/**
+ * What `POST /jobs` validates its body with, and `/docs` describes: the
+ * product's types, and the test types only where `TEST_JOB_TYPES` is on.
+ * Off, a MOCK is refused as any unknown type is, with a `400`.
+ */
+export const submitJobSchema: z.ZodType<SubmitJobInput> = z.discriminatedUnion(
+  'type',
+  submittable,
+);
 
 // A job only the server writes: a pipeline's summary, written by the
 // transaction that finishes its last job (§6.3e). Outside the submit union, so
@@ -112,10 +152,11 @@ export type PayloadOf<T extends JobType> = T extends SubmittedJobType
   ? Extract<SubmitJobInput, { type: T }>['payload']
   : z.infer<typeof pipelineFinalizePayloadSchema>;
 
-// Derived from the union rather than written beside it: a job type exists in
-// exactly one place, so the list cannot drift from what submit() accepts.
+// Derived from the options rather than written beside them: a job type exists
+// in exactly one place, so the list cannot drift from what submit() accepts.
+// The filters and the metrics read it, so off, the test types are in neither.
 export const JOB_TYPES: readonly JobType[] = [
-  ...submitJobSchema.options.map((option) => option.shape.type.value),
+  ...submittable.map((option) => option.shape.type.value),
   'pipeline.finalize',
 ];
 

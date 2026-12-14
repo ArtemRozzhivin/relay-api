@@ -4,6 +4,7 @@ import type { Prisma, Product } from '../generated/prisma/client.js';
 import { toPage } from '../common/pagination/cursor.js';
 import { StorageService } from '../storage/storage.service.js';
 import { lockAccount } from '../prisma/account-lock.js';
+import { EntitlementsService } from '../billing/entitlements.service.js';
 import { productImageKey } from '../storage/object-keys.js';
 import { IMAGE_SIZES, type ImageSize } from '../images/image-output.js';
 import type { ListProductsQuery } from './products.schema.js';
@@ -31,14 +32,6 @@ const notReady = (
 // Signed per page, never stored: a stored link would have expired by the time
 // anyone opened it. An hour outlives any page a client keeps open.
 const IMAGE_LINK_SECONDS = 3600;
-
-/**
- * How many products one store may hold (D32). Products are what the bucket's
- * never-expiring `products/` folder holds images of, and what a pipeline makes
- * batches from, so this bounds both: at most 250 AI batches a pipeline, about
- * twelve minutes of the AI queue.
- */
-export const PRODUCTS_PER_ACCOUNT = 5000;
 
 /** A product's image as a client sees it. */
 export type ProductImage =
@@ -74,6 +67,7 @@ export class ProductsService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly storage: StorageService,
+    private readonly entitlements: EntitlementsService,
   ) {}
 
   /**
@@ -387,15 +381,19 @@ export class ProductsService {
   }
 
   /**
-   * {@link upsertBatch}, keeping the store within {@link PRODUCTS_PER_ACCOUNT}:
-   * a sku it has is always written, a new one only while there is room, in the
-   * batch's order. Counted under the account's lock (D32), so two imports into
-   * one store cannot both take its last places.
+   * {@link upsertBatch}, keeping the store within its plan's limit (BILLING_SPEC
+   * B5): a sku it has is always written, a new one only while there is room,
+   * in the batch's order. Counted under the account's lock (D32), so two
+   * imports into one store cannot both take its last places, and a plan
+   * change cannot land between the count and the write.
+   *
+   * A store over its limit after a downgrade keeps every product, and its
+   * known skus are still updated; only new ones are refused.
    *
    * @param tx the transaction the import's checkpoint is written in; the lock
    * is held until it ends.
-   * @returns how many rows were written, and the new skus refused for want of
-   * room.
+   * @returns how many rows were written, the new skus refused for want of
+   * room, and the plan and limit they were refused under.
    */
   async upsertWithinLimit(
     userId: string,
@@ -404,11 +402,15 @@ export class ProductsService {
   ) {
     await lockAccount(tx, userId);
 
+    const { plan, products: limit } = await this.entitlements.limitsOf(
+      userId,
+      tx,
+    );
     const skus = [...new Set(rows.map(({ sku }) => sku))];
     const held = await tx.product.count({ where: { userId } });
     const known = await this.knownSkus(userId, skus, tx);
 
-    let room = PRODUCTS_PER_ACCOUNT - held;
+    let room = limit - held;
     const refused = new Set<string>();
 
     for (const sku of skus) {
@@ -429,7 +431,7 @@ export class ProductsService {
       tx,
     );
 
-    return { written, refused: [...refused] };
+    return { written, refused: [...refused], plan, limit };
   }
 
   /**

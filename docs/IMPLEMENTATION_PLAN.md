@@ -20,7 +20,7 @@ in a runnable, demonstrable state.
 - [x] **M8** · Observability and hardening
 - [x] **M9** · Test harness and CI
 - [ ] **M10** · Load testing
-- [ ] **M11** · Deployment
+- [x] **M11** · Deployment
 
 ### Product phases — the real-job proposal (2026-10-24)
 
@@ -30,8 +30,8 @@ in a runnable, demonstrable state.
 - [x] **PD** · `ai.enrich`
 - [x] **PE** · Pipeline fan-out
 - [x] **PF** · API keys and public docs
-- [ ] **PJ** · A real model for `ai.enrich`
-- [ ] **PH** · Presentation — README, diagram, demo
+- [x] **PJ** · A real model for `ai.enrich`
+- [ ] **PH** · Presentation — README, diagram, demo — one A3 run from the README left
 - [ ] **PI** · Billing
 
 - **PG** · Dashboard — owner's track, not planned here
@@ -40,7 +40,7 @@ M1–M11 are the engine; PA–PI are the product built on it. They are lettered,
 because **they do not run in numeric order**:
 
 ```
-M7 ✓ → M9 ✓ → PA ✓ → PB ✓ → PC ✓ → M8 ✓ → PD ✓ → PE ✓ → PF ✓ → PJ → M10 → M11 → PH → PI
+M7 ✓ → M9 ✓ → PA ✓ → PB ✓ → PC ✓ → M8 ✓ → PD ✓ → PE ✓ → PF ✓ → PJ ✓ → M10 → M11 ✓ → PH → PI
 ```
 
 M9 comes before PA because PA–PE add roughly twenty acceptance criteria and the suite already
@@ -635,8 +635,10 @@ Each step is motivated by the failure of the one before it.
   with a 500. Without CORS a browser's presigned POST is refused, though every script and test
   passes._
   ```
-- [ ] **11.9 · Decide what the deployed worker may spend on AI** (D33) — a daily AI budget per
+- [x] **11.9 · Decide what the deployed worker may spend on AI** (D33) — a daily AI budget per
   account, counted from the cost each job records, before it gets a key; or it stays on the fake.
+  **Decided 2026-12-09: it stays on the fake.** `deploy/compose.yml` sets `LLM_PROVIDER=fake`, and
+  the server holds no key until PI limits each account's spend.
   ```
   _A key on a public server with no per-account limit lets any sign-up spend the owner's money._
   ```
@@ -690,6 +692,10 @@ None blocks the deploy. Each one that changes the contract is mirrored in that g
     - a `read` key on uploads;
     - a role change (it reaches the token at the next refresh too);
     - `JOB_MAX_ATTEMPTS`.
+- [x] **`MOCK` and `CHARGE` for the tests alone** — done 2026-12-09, asked by the owner: no seller
+  needs them. Hidden rather than deleted, since 20 assertions, 10 integration files and the load
+  tests run on them. `TEST_JOB_TYPES`, off by default, decides whether `POST /jobs` takes them;
+  off, they are in neither the API nor `/docs` (§2, §11).
 - [ ] **What the dashboard lacks**, worked around in its guide for now:
   - `/auth/me`; refresh returns no user;
   - `type` and `pipelineId` on `job.updated`;
@@ -1061,40 +1067,72 @@ after the demo (D33).
 
 # PH · Presentation
 
-- [ ] README: problem → architecture diagram → the reliability guarantees and the assertion that
-  proves each → screenshots → how to run
-- [ ] `docker compose up` starts API, worker, Postgres, Redis, MinIO
-- [ ] A 60-second demo script that includes killing a worker mid-run
+- [x] README: problem → architecture diagram → the reliability guarantees and the assertion that
+  proves each → screenshots → how to run. **Done 2026-12-09:** the diagram in Mermaid, which
+  GitHub draws; the measured figures in place of screenshots; A3 run by its file's name.
+- **Dropped 2026-12-09, by the owner:**
+  - ~~`docker compose up` starts API, worker, Postgres, Redis, MinIO~~. The root compose file
+    starts Postgres and Redis, and `deploy/compose.yml` with `compose.build.yml` runs the whole
+    stack on a laptop.
+  - ~~A 60-second demo script that includes killing a worker mid-run~~. A3 is that run.
 
 ### Done when
 
-- [ ] A reader who knows nothing about the project can run it and reproduce A3 from the README
+- [ ] A reader who knows nothing about the project can run it and reproduce A3 from the README.
+  **Waits on one run** of `npm run test:assertions -- a3-crash-mid-charge`, following the README
+  alone; it needs the local API and worker stopped.
 
 ---
 
 # PI · Billing
 
 **Goal:** a real Stripe subscription integration with plan limits enforced by the API.
-**Spec:** to be written as `docs/BILLING_SPEC.md` **at the start of this phase, not before** —
-subscription fields move between Stripe API versions and a spec written now would be stale.
-_Consumes: D27._
+**Spec:** [`docs/BILLING_SPEC.md`](BILLING_SPEC.md), written 2026-12-09 at the start of the phase,
+against `stripe@23.3.0`. Free and Pro ($19), Stripe in test mode, the AI limit counted in products,
+and a daily budget for the whole server (B1).
+_Consumes: D27, D33._
 
-Shape only, so the earlier phases leave room for it:
+### Tasks
 
-- [ ] Webhook endpoint with signature verification over the **raw** body, `StripeEvent` dedupe by
-  `eventId`, and the work done on Relay's own queue
-- [ ] Local state rebuilt by **fetching the subscription from Stripe**, never from event payload
-  order
-- [ ] `EntitlementsService` as the single answer to "what plan, which limits, how much used"
-- [ ] Quota consumed through `SideEffect` with `effectKey = '<jobId>:quota:<batchIndex>'` (D27), so
-  a retried batch cannot consume twice
-- [ ] Count limits checked inside a transaction; a downgrade **disables** surplus resources and
-  never deletes them
-- [ ] **AI spend per account.** Until this phase nothing limits it: the AI queue's 20 jobs a minute
-  bound every account together, so one account can use all of it. Each job already records what
-  its requests cost (`modelUsage`, D.6), which is what a plan's AI limit counts. Decided
-  2026-11-24 to wait for billing rather than add an interim cap; revised 2026-11-26 (D33): the
-  real model is built in PJ, and a public deployment gets a key only with a limit (M11.9)
+I.1 and I.2 need no Stripe account, so they come first while the owner sets one up (B11).
+
+- [x] **I.1 · Plans and their limits** — `Plan`, `Subscription`, `ApiKey.disabledAt`,
+  `src/billing/plans.ts`, and `EntitlementsService` as the single answer to "what plan, which
+  limits, how much used". Products and API keys read their limit from the plan, inside the
+  transaction that acts on it. A plan change **disables** surplus keys and never deletes anything
+  (B2, B3, B5)
+  ```
+  _Done 2026-12-09. Every account starts on Free; the tests that import more than 500 ask for Pro._
+  ```
+- [x] **I.2 · What the model may spend** — `UsageCounter` and `AiSpendDay`. `ai.enrich` takes the
+  account's allowance through `SideEffect` with `effectKey = '<jobId>:quota'` (D27), so a retried
+  batch cannot count twice, and checks the server's `AI_DAILY_BUDGET_USD` before every request
+  (B6). Until now nothing limited it: the AI queue's 20 jobs a minute bound every account together
+  ```
+  _Done 2026-12-10. A refused batch asks nothing; its products fail saying why and when it resets._
+  ```
+- [x] **I.3 · Checkout and the Portal** — `StripeGateway`, `GET /billing`, `POST /billing/checkout`
+  and `POST /billing/portal`; the contract mirrored in the dashboard's guide (B4.1, B4.2, B7)
+  ```
+  _Done 2026-12-11. Found on the way: a blank setting read back as '' (now validated values only),
+  and login and register answering every new column of User (now named field by field)._
+  ```
+- [x] **I.4 · The webhook and the sync** — signature over the **raw** body, `StripeEvent` dedupe by
+  `eventId`, the `billing` queue, and the account's row rebuilt by **fetching from Stripe**, never
+  from an event's payload or the order events came in (B4.3, B4.4)
+  ```
+  _Done 2026-12-11. A sync that fails every attempt is not redelivered by Stripe, which had its 200:
+  the owner resends it from Stripe's dashboard, or the customer's next event syncs the account._
+  ```
+- [ ] **I.5 · Live in test mode** — the B9 run by hand with the Stripe CLI, then the server's
+  webhook endpoint and env (B11)
+  ```
+  _Local half done 2026-12-14 (B9's record): subscribe, cancel, end and a resend, all as specified.
+  The server half waits for PI's review and merge: its endpoint, then its .env._
+  ```
+- [ ] **I.6 · The real model on the server** — D33's condition met: the Console limit set,
+  `LLM_PROVIDER=claude`, the key and `AI_DAILY_BUDGET_USD` in the server's env, and one pipeline
+  enriched there
 
 ### Done when
 
