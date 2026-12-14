@@ -14,13 +14,16 @@ enum Role {
 }
 
 model User {
-  id           String   @id @default(uuid()) @db.Uuid
+  id               String   @id @default(uuid()) @db.Uuid
   /// Lower-cased as it comes in, so one mailbox is one account. **DB** `CHECK`
-  email        String   @unique
-  passwordHash String
-  role         Role     @default(USER)
-  createdAt    DateTime @default(now()) @db.Timestamptz(6)
-  updatedAt    DateTime @updatedAt @db.Timestamptz(6)
+  email            String   @unique
+  passwordHash     String
+  role             Role     @default(USER)
+  /// The account's customer in Stripe, made the first time it opens Checkout (BILLING_SPEC
+  /// B4.1). How a webhook's event is matched to an account.
+  stripeCustomerId String?  @unique
+  createdAt        DateTime @default(now()) @db.Timestamptz(6)
+  updatedAt        DateTime @updatedAt @db.Timestamptz(6)
 
   refreshTokens RefreshToken[]
   jobs          Job[]
@@ -28,6 +31,8 @@ model User {
   apiKeys       ApiKey[]
   products      Product[]
   uploadSlips   UploadSlip[]
+  subscription  Subscription?
+  usageCounters UsageCounter[]
 }
 
 model RefreshToken {
@@ -177,10 +182,37 @@ model ApiKey {
   /// To the minute: written at most once a minute per key.
   lastUsedAt DateTime?     @db.Timestamptz(3)
   revokedAt  DateTime?     @db.Timestamptz(3)
+  /// Switched off because the account's plan allows fewer keys (BILLING_SPEC B5). Unlike
+  /// `revokedAt`, set and cleared by plan changes alone, never by the owner.
+  disabledAt DateTime?     @db.Timestamptz(3)
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId, createdAt])
+}
+
+enum Plan {
+  FREE
+  PRO
+}
+
+/// The account's subscription as Stripe last showed it (BILLING_SPEC B3). Written only from a
+/// fetch from Stripe, never from an event's payload. An account with no row is on Free.
+model Subscription {
+  userId               String    @id @db.Uuid
+  stripeSubscriptionId String    @unique
+  /// Stripe's, as text: Stripe adds statuses, and one this code does not know is not Pro.
+  status               String
+  /// Worked out from the status and the price when the row is written, so the worker reads the
+  /// plan without knowing Stripe's price ids.
+  plan                 Plan
+  /// The end of the period paid for, from the subscription's item: since API version
+  /// 2025-03-31 the subscription itself has none.
+  currentPeriodEnd     DateTime? @db.Timestamptz(3)
+  cancelAtPeriodEnd    Boolean   @default(false)
+  syncedAt             DateTime  @db.Timestamptz(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 }
 
 model Outbox {
@@ -265,4 +297,45 @@ model Product {
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([userId, sku])
+}
+
+/// What an account has used of a monthly allowance (BILLING_SPEC B6, D27). Written in the
+/// transaction that writes the `SideEffect` naming the job that used it, under the account's
+/// lock, so a retried job never counts twice and two jobs never both take the last of it.
+model UsageCounter {
+  userId String @db.Uuid
+  /// The calendar month in UTC, as `2026-12`: every account's allowance resets at once.
+  period String
+  /// What is counted. `ai_products`: products sent to the model.
+  metric String
+  /// **DB** `CHECK`
+  used   Int    @default(0)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, period, metric])
+}
+
+/// What the whole server spent on the model in one UTC day, against `AI_DAILY_BUDGET_USD`
+/// (BILLING_SPEC B6). Added to in the transaction that adds a request's cost to its job.
+model AiSpendDay {
+  day        DateTime @id @db.Date
+  /// Millionths of a dollar, so a day of requests adds up exactly. **DB** `CHECK`
+  costMicros BigInt   @default(0)
+}
+
+/// A Stripe event that can change a plan, stored once however often Stripe delivers it
+/// (BILLING_SPEC B4.3, D23). Not a `Job`: it has no owner until the sync reads it. Its id is the
+/// `relay-billing` queue entry's, so a second delivery while the first waits queues nothing.
+model StripeEvent {
+  id          String    @id @default(uuid()) @db.Uuid
+  /// Stripe's, `evt_…`.
+  eventId     String    @unique
+  type        String
+  /// Who the event is about, `cus_…`: the sync finds the account by it, and reads nothing else of
+  /// the event.
+  customerId  String
+  receivedAt  DateTime  @default(now()) @db.Timestamptz(3)
+  /// Set in the transaction that syncs the account; null while a sync is still owed.
+  processedAt DateTime? @db.Timestamptz(3)
 }

@@ -10,6 +10,7 @@ import type { JobProgress } from './job-progress.js';
  */
 export const recordingContext = ({
   stopAfterChecks = Infinity,
+  jobId = 'a-job',
   userId = 'a-user',
   attempt = 1,
   lastAttempt = false,
@@ -19,6 +20,12 @@ export const recordingContext = ({
 }: {
   /** How many `shouldStop()` calls answer false before one answers true. */
   stopAfterChecks?: number;
+
+  /**
+   * A real job's id when the handler writes a row that refers to its job, as
+   * a `SideEffect` does.
+   */
+  jobId?: string;
   userId?: string;
   attempt?: number;
   lastAttempt?: boolean;
@@ -30,8 +37,9 @@ export const recordingContext = ({
   pipelineId?: string | null;
 
   /**
-   * The database `commit()` writes through. Without one it throws, which is
-   * right for a handler that has no batch to commit.
+   * The database `commit()` writes through, and the job's model usage is
+   * added to. Without one `commit()` throws, which is right for a handler
+   * that has no batch to commit.
    */
   client?: PrismaService;
 } = {}) => {
@@ -43,7 +51,7 @@ export const recordingContext = ({
   let checks = 0;
 
   const context: JobContext = {
-    jobId: 'a-job',
+    jobId,
     userId,
     attempt,
     lastAttempt,
@@ -77,6 +85,20 @@ export const recordingContext = ({
     },
     recordModelUsage: async (usage) => {
       usages.push(usage);
+
+      // On the job's row too, as the real context writes it, so what reads a
+      // job's usage sees it. Not the day's spend: a test of the budget sets
+      // that itself.
+      if (client) {
+        await client.job.updateMany({
+          where: { id: jobId },
+          data: {
+            tokensIn: { increment: usage.tokensIn },
+            tokensOut: { increment: usage.tokensOut },
+            estimatedCostUsd: { increment: usage.estimatedCostUsd },
+          },
+        });
+      }
     },
     fanOut: async (batches) => {
       if (pipelineId === null) {

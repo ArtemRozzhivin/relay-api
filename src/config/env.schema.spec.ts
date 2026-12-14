@@ -1,4 +1,5 @@
-import { ConfigModule, ConfigService } from '@nestjs/config';
+import { ConfigService } from '@nestjs/config';
+import { validatedConfig } from './validated-config.js';
 import { Test } from '@nestjs/testing';
 import express from 'express';
 import { describe, expect, it, vi } from 'vitest';
@@ -109,13 +110,7 @@ describe('apiEnvSchema', () => {
 
     try {
       const module = await Test.createTestingModule({
-        imports: [
-          ConfigModule.forRoot({
-            ignoreEnvFile: true,
-            cache: true,
-            validationSchema: apiEnvSchema,
-          }),
-        ],
+        imports: [validatedConfig(apiEnvSchema, { ignoreEnvFile: true })],
       }).compile();
       const config: ConfigService<ApiEnv, true> = module.get(ConfigService);
       const value = config.get('TRUST_PROXY', { infer: true });
@@ -164,6 +159,102 @@ describe('apiEnvSchema', () => {
     expect(result.error?.issues[0]?.path).toEqual(['TRUST_PROXY']);
     expect(result.error?.issues[0]?.message).toContain('is not an address');
   });
+
+  // Billing is on with the key, and the key is no use without what it sells
+  // and where Stripe sends the seller back (BILLING_SPEC B8).
+  describe('billing', () => {
+    const billing = {
+      STRIPE_SECRET_KEY: 'sk_test_x',
+      STRIPE_PRICE_PRO: 'price_x',
+      BILLING_RETURN_URL: 'https://dash.example/billing',
+      STRIPE_WEBHOOK_SECRET: 'whsec_x',
+    };
+
+    it('is off without a key, a blank one included', () => {
+      for (const key of [{}, { STRIPE_SECRET_KEY: '  ' }]) {
+        expect(
+          apiEnvSchema.parse({ ...valid, ...key }).STRIPE_SECRET_KEY,
+        ).toBeUndefined();
+      }
+    });
+
+    it('takes a key with a price and a return URL', () => {
+      expect(apiEnvSchema.parse({ ...valid, ...billing })).toMatchObject(
+        billing,
+      );
+    });
+
+    it('refuses a key without the price, the return URL or the webhook secret, naming each', () => {
+      const result = apiEnvSchema.safeParse({
+        ...valid,
+        STRIPE_SECRET_KEY: 'sk_test_x',
+      });
+
+      expect(result.error?.issues).toMatchObject([
+        {
+          path: ['STRIPE_PRICE_PRO'],
+          message: 'required when STRIPE_SECRET_KEY is set',
+        },
+        {
+          path: ['BILLING_RETURN_URL'],
+          message: 'required when STRIPE_SECRET_KEY is set',
+        },
+        {
+          path: ['STRIPE_WEBHOOK_SECRET'],
+          message: 'required when STRIPE_SECRET_KEY is set',
+        },
+      ]);
+    });
+
+    // Billing is sold in test mode (BILLING_SPEC B1): a live key would
+    // charge real cards.
+    it.each(['sk_live_x', 'rk_live_x', 'pk_test_x'])(
+      'refuses a key that is not a test-mode secret (%s)',
+      (key) => {
+        const result = apiEnvSchema.safeParse({
+          ...valid,
+          ...billing,
+          STRIPE_SECRET_KEY: key,
+        });
+
+        expect(result.error?.issues).toMatchObject([
+          {
+            path: ['STRIPE_SECRET_KEY'],
+            message: 'must be a test-mode key, sk_test_… or rk_test_…',
+          },
+        ]);
+      },
+    );
+
+    // As `.env.example` leaves them: blank, which is billing off, not a URL
+    // that fails to parse.
+    it('reads blank billing settings as unset', () => {
+      const env = apiEnvSchema.parse({
+        ...valid,
+        STRIPE_SECRET_KEY: ' ',
+        STRIPE_PRICE_PRO: '',
+        BILLING_RETURN_URL: ' ',
+        STRIPE_WEBHOOK_SECRET: '',
+      });
+
+      expect([
+        env.STRIPE_SECRET_KEY,
+        env.STRIPE_PRICE_PRO,
+        env.BILLING_RETURN_URL,
+        env.STRIPE_WEBHOOK_SECRET,
+      ]).toEqual([undefined, undefined, undefined, undefined]);
+    });
+
+    it('refuses a return URL that is not one', () => {
+      expect(
+        apiEnvSchema.safeParse({
+          ...valid,
+          ...billing,
+          BILLING_RETURN_URL: 'dash/billing',
+        }).success,
+      ).toBe(false);
+    });
+  });
 });
 
 describe('workerEnvSchema', () => {
@@ -189,6 +280,7 @@ describe('workerEnvSchema', () => {
     const result = workerEnvSchema.safeParse({
       ...worker,
       LLM_PROVIDER: 'claude',
+      AI_DAILY_BUDGET_USD: '2',
       ...key,
     });
 
@@ -200,19 +292,89 @@ describe('workerEnvSchema', () => {
     ]);
   });
 
-  it('takes Claude with a key', () => {
+  it('takes Claude with a key and a daily budget', () => {
     const env = workerEnvSchema.parse({
       ...worker,
       LLM_PROVIDER: 'claude',
       LLM_MODEL: 'claude-haiku-5-5',
       ANTHROPIC_API_KEY: 'sk-test',
+      AI_DAILY_BUDGET_USD: '2.50',
     });
 
     expect(env).toMatchObject({
       LLM_PROVIDER: 'claude',
       LLM_MODEL: 'claude-haiku-5-5',
       ANTHROPIC_API_KEY: 'sk-test',
+      AI_DAILY_BUDGET_USD: 2.5,
     });
+  });
+
+  // A real model is real money, and the server is open to anyone who signs
+  // up (BILLING_SPEC B6).
+  it.each([
+    ['unset', {}],
+    ['blank', { AI_DAILY_BUDGET_USD: ' ' }],
+  ])('refuses Claude with the daily budget %s', (_label, budget) => {
+    const result = workerEnvSchema.safeParse({
+      ...worker,
+      LLM_PROVIDER: 'claude',
+      ANTHROPIC_API_KEY: 'sk-test',
+      ...budget,
+    });
+
+    expect(result.error?.issues).toMatchObject([
+      {
+        path: ['AI_DAILY_BUDGET_USD'],
+        message: 'required when LLM_PROVIDER is claude',
+      },
+    ]);
+  });
+
+  it.each(['0', '-1', 'two'])('refuses a daily budget of %s', (budget) => {
+    expect(
+      workerEnvSchema.safeParse({ ...worker, AI_DAILY_BUDGET_USD: budget })
+        .success,
+    ).toBe(false);
+  });
+
+  // The worker's sync reads a subscription's plan from its price (B3).
+  it('refuses a Stripe key without the Pro price', () => {
+    expect(
+      workerEnvSchema.safeParse({ ...worker, STRIPE_SECRET_KEY: 'sk_test_x' })
+        .error?.issues,
+    ).toMatchObject([
+      {
+        path: ['STRIPE_PRICE_PRO'],
+        message: 'required when STRIPE_SECRET_KEY is set',
+      },
+    ]);
+  });
+
+  // Read as the worker reads it, through ConfigService. Without
+  // skipProcessEnv it answered a blank setting from process.env: a blank
+  // budget as '', a budget of nothing refusing every batch, and a blank
+  // Stripe key as a key.
+  it.each(['AI_DAILY_BUDGET_USD', 'STRIPE_SECRET_KEY'])(
+    'reads a blank %s as unset through ConfigService',
+    async (name) => {
+      for (const [key, value] of Object.entries({ ...worker, [name]: ' ' })) {
+        vi.stubEnv(key, value);
+      }
+
+      try {
+        const module = await Test.createTestingModule({
+          imports: [validatedConfig(workerEnvSchema, { ignoreEnvFile: true })],
+        }).compile();
+
+        expect(module.get(ConfigService).get(name)).toBeUndefined();
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
+  it('caps nothing for the fake unless told to', () => {
+    expect(workerEnvSchema.parse(worker).AI_DAILY_BUDGET_USD).toBeUndefined();
   });
 
   // Its price is unknown, so the cost each job records would be wrong.

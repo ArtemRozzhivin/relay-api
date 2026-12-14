@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   JOB_TYPES,
   bulkRedriveSchema,
@@ -46,6 +46,46 @@ describe('submitJobSchema', () => {
     });
 
     expect(parsed.success).toBe(false);
+  });
+});
+
+describe('the test types, switched off', () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  // The switch is read as the module loads, so it is loaded afresh after it
+  // is unset, as production leaves it.
+  const loadOff = async () => {
+    vi.stubEnv('TEST_JOB_TYPES', undefined);
+    vi.resetModules();
+
+    return import('./jobs.schema.js');
+  };
+
+  it('refuses MOCK and CHARGE, and still takes the product types', async () => {
+    const { submitJobSchema: off } = await loadOff();
+
+    expect(off.safeParse({ type: 'MOCK', payload: {} }).success).toBe(false);
+    expect(
+      off.safeParse({
+        type: 'CHARGE',
+        payload: { amountCents: 100, reference: 'inv-1' },
+      }).success,
+    ).toBe(false);
+    expect(
+      off.safeParse({ type: 'image.process', payload: { skus: ['A-1'] } })
+        .success,
+    ).toBe(true);
+  });
+
+  it('lists only the product types', async () => {
+    const { JOB_TYPES: off } = await loadOff();
+
+    expect(off).toEqual([
+      'import.csv',
+      'image.process',
+      'ai.enrich',
+      'pipeline.finalize',
+    ]);
   });
 });
 

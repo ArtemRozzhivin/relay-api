@@ -6,6 +6,7 @@ export type ErrorKind =
   | 'CONFLICT'
   | 'UNPROCESSABLE'
   | 'LIMIT_REACHED'
+  | 'UNAVAILABLE'
   | 'INTERNAL';
 
 export abstract class AppError extends Error {
@@ -135,6 +136,22 @@ export class ApiKeyScopeMissingError extends AppError {
   }
 }
 
+/**
+ * One key a downgrade switched off, past the plan's limit (BILLING_SPEC B5).
+ * Not {@link ApiKeysDisabledError}, which is every key, turned off by the
+ * operator. The code keeps its name: it is the API's contract.
+ */
+export class ApiKeySwitchedOffError extends AppError {
+  readonly kind = 'FORBIDDEN' as const;
+  readonly code = 'API_KEY_DISABLED';
+
+  constructor() {
+    super(
+      "This API key was switched off when the account's plan changed to one that allows fewer keys; upgrading switches it back on",
+    );
+  }
+}
+
 export class ApiKeyNotFoundError extends AppError {
   readonly kind = 'NOT_FOUND' as const;
   readonly code = 'API_KEY_NOT_FOUND';
@@ -245,11 +262,12 @@ export class TooManyApiKeysError extends AppError {
   readonly kind = 'LIMIT_REACHED' as const;
   readonly code = 'TOO_MANY_API_KEYS';
 
-  constructor(max: number) {
+  /** @param planName the plan as a seller reads it, `Free` or `Pro`. */
+  constructor(max: number, planName: string) {
     super(
       max === 1
-        ? 'An account can have one unrevoked API key; revoke it to make another'
-        : `An account can have ${max} unrevoked API keys; revoke one to make another`,
+        ? `The ${planName} plan allows one API key; revoke it to make another`
+        : `The ${planName} plan allows ${max} API keys; revoke one to make another`,
     );
   }
 }
@@ -260,5 +278,51 @@ export class TooManyUploadsError extends AppError {
 
   constructor(perDay: number) {
     super(`At most ${perDay} uploads can be started in 24 hours`);
+  }
+}
+
+// 503: the server could take the request, but this deployment has billing
+// turned off (BILLING_SPEC B7). Not a client error: the same request works on
+// a server with Stripe set up.
+export class BillingDisabledError extends AppError {
+  readonly kind = 'UNAVAILABLE' as const;
+  readonly code = 'BILLING_DISABLED';
+
+  constructor() {
+    super('Billing is turned off on this server');
+  }
+}
+
+// 400: what admits a webhook is Stripe's signature over its bytes (BILLING_SPEC
+// B4.3). Missing, wrong, or older than five minutes — a replay — are one
+// answer: which of them is for the server's log, not the caller.
+export class WebhookSignatureInvalidError extends AppError {
+  readonly kind = 'VALIDATION' as const;
+  readonly code = 'WEBHOOK_SIGNATURE_INVALID';
+
+  constructor() {
+    super("The request's Stripe-Signature does not match its body");
+  }
+}
+
+export class AlreadySubscribedError extends AppError {
+  readonly kind = 'CONFLICT' as const;
+  readonly code = 'ALREADY_SUBSCRIBED';
+
+  constructor(
+    message = 'The account is already on Pro; manage it from the billing portal',
+  ) {
+    super(message);
+  }
+}
+
+export class NoSubscriptionError extends AppError {
+  readonly kind = 'CONFLICT' as const;
+  readonly code = 'NO_SUBSCRIPTION';
+
+  constructor(
+    message = 'The account has never subscribed, so there is nothing to manage',
+  ) {
+    super(message);
   }
 }

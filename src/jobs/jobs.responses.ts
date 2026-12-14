@@ -1,9 +1,7 @@
 import { z } from 'zod';
 import { JobStatus, PipelineStatus } from '../generated/prisma/enums.js';
-import { instant, page } from '../docs/openapi-schemas.js';
+import { count, instant, page } from '../docs/openapi-schemas.js';
 import { JOB_TYPES } from './jobs.schema.js';
-
-const count = z.number().int().nonnegative();
 
 export const jobView = z
   .object({

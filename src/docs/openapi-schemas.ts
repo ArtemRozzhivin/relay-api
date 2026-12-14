@@ -5,6 +5,9 @@ import { z, type ZodType } from 'zod';
 /** A `Date` as JSON carries it. */
 export const instant = z.iso.datetime();
 
+/** A count in an answer: a whole number, never negative. */
+export const count = z.number().int().nonnegative();
+
 /** A page of a list read with a cursor (D14). */
 export const page = <T extends ZodType>(item: T) =>
   z

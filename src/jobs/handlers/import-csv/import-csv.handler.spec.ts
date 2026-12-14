@@ -5,6 +5,7 @@ import { TerminalJobError } from '../../../common/errors/app-error.js';
 import { mintUploadKey } from '../../../storage/object-keys.js';
 import type { StorageService } from '../../../storage/storage.service.js';
 import type { ProductsService } from '../../../products/products.service.js';
+import type { EntitlementsService } from '../../../billing/entitlements.service.js';
 import { recordingContext } from '../../engine/job-context.fixture.js';
 import { ImportCsvJobHandler } from './import-csv.handler.js';
 
@@ -28,7 +29,11 @@ describe('the import.csv handler', () => {
         ),
       }),
     } as unknown as StorageService;
-    const handler = new ImportCsvJobHandler(storage, {} as ProductsService);
+    const handler = new ImportCsvJobHandler(
+      storage,
+      {} as ProductsService,
+      {} as EntitlementsService,
+    );
     const userId = randomUUID();
     const { context } = recordingContext({ userId });
 

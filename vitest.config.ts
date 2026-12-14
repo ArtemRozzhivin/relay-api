@@ -1,5 +1,6 @@
 import { defineConfig } from 'vitest/config';
 import tsconfigPaths from 'vite-tsconfig-paths';
+import { SAFE_TEST_ENV } from './test/support/test-env.js';
 
 export default defineConfig({
   // Resolves the path aliases declared in tsconfig.json, including the ones
@@ -10,8 +11,7 @@ export default defineConfig({
     root: './',
     include: ['**/*.spec.ts'],
     exclude: ['test/assertions/**', 'node_modules/**', 'dist/**'],
-    // Whatever .env names: no test pays for a request to a model.
-    env: { LLM_PROVIDER: 'fake' },
+    env: { ...SAFE_TEST_ENV },
 
     // `include` alone decides what is reported in Vitest 4 (`all` was removed),
     // so untested files read as 0% rather than vanishing from the average.

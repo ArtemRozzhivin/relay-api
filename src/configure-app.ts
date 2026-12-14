@@ -1,5 +1,8 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { INestApplicationContext } from '@nestjs/common';
+import type {
+  INestApplicationContext,
+  NestApplicationOptions,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import type { NestExpressApplication } from '@nestjs/platform-express';
 import { IoAdapter } from '@nestjs/platform-socket.io';
@@ -19,14 +22,26 @@ import { SKU_MAX_LENGTH } from './products/products.schema.js';
 const JSON_BODY_LIMIT = IMAGE_BATCH_MAX * SKU_MAX_LENGTH * 6 * 2;
 
 /**
+ * The options the API's app is created with, by `main.ts` and the tests alike.
+ *
+ * `bodyParser: false`: {@link configureApp} adds the one parser the API reads.
+ * `rawBody`: that parser keeps each request's bytes beside the parsed body,
+ * as `req.rawBody`, since Stripe signs the bytes and JSON parsed and written
+ * again is not them (BILLING_SPEC B4.3).
+ */
+export const APP_OPTIONS = {
+  bodyParser: false,
+  rawBody: true,
+} satisfies NestApplicationOptions;
+
+/**
  * The HTTP edge: the client's address, request metrics, the request id,
  * security headers, the body parser, and the origins a browser may call from
  * — over HTTP and over the socket alike — and the API's reference at /docs.
  * Shared by `main.ts` and the tests that boot `AppModule`, so those run against
  * the edge that ships.
  *
- * Call before `listen()`, on an app created with `bodyParser: false`: Nest's
- * default parsers would otherwise add a form parser nothing here reads.
+ * Call before `listen()`, on an app created with {@link APP_OPTIONS}.
  */
 export const configureApp = (app: NestExpressApplication) => {
   const config: ConfigService<ApiEnv, true> = app.get(ConfigService);

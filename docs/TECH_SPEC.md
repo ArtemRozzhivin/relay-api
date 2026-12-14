@@ -66,7 +66,10 @@ taken by the code around it.
 ### Job types in v1
 
 Two deliberately fake types exercise the *machinery*, which is the subject; the product phases
-add real ones on top of it:
+add real ones on top of it. **The fake two are the tests' alone** (2026-12-09): the API takes them
+only with `TEST_JOB_TYPES` on (§11), which every test tier and the load box set and production does
+not. Off, a submit naming one is a `400` like any unknown type, and neither is in `/docs`, the
+`type` filters or the metrics.
 
 | Type | Behaviour | Why it exists |
 |---|---|---|
@@ -151,6 +154,7 @@ every line of application code is wrong; constraints listed as **APP** are polic
 | `email` | `text` | **DB** unique. Lower-cased on the way in, so one address is one account in any case; **DB** `CHECK (email = lower(email))` |
 | `passwordHash` | `text` | argon2id |
 | `role` | `Role` enum | `USER` \| `ADMIN`, default `USER` |
+| `stripeCustomerId` | `text?` | **DB** unique. The account's Stripe customer, made at its first checkout (BILLING_SPEC B4.1). Internal — never in a response |
 | `createdAt` / `updatedAt` | `timestamptz(6)` | |
 
 ### 4.2 `RefreshToken`
@@ -384,6 +388,7 @@ the key is made, and stored only as its hash.
 | `createdAt` | `timestamptz(3)` | |
 | `lastUsedAt` | `timestamptz(3)?` | When a request last authenticated with it, to the minute (§6.3f) |
 | `revokedAt` | `timestamptz(3)?` | Set once. A revoked key never authenticates again; the row stays, so the owner can see it and when it stopped |
+| `disabledAt` | `timestamptz(3)?` | Set when a downgrade switches the key off, past its plan's limit; cleared when an upgrade switches it back on (BILLING_SPEC B5). A disabled key answers `403 API_KEY_DISABLED` and does not count against the limit |
 
 **DB** index `(userId, createdAt)` for the list. A revoked key is kept, not deleted: what it was
 and when it was last used is what its owner looks at after a leak.
@@ -499,11 +504,15 @@ is echoed in the `X-Request-Id` response header and is the same value stored on
 | `POST` | `/jobs/:id/cancel` | access | `202` / `409` | `202`: `CANCELLED` if it had not started; still `RUNNING` with `cancelRequested` if a handler has it; still `QUEUED` with `cancelRequested` if its effect has already committed — it will end `SUCCEEDED`, since a charge that went through cannot be undone by saying so (§5.2); or **already** `CANCELLED`, so a retried cancel gets the first answer again. `409 JOB_ALREADY_FINISHED` if it had succeeded or been dead-lettered — the cancel changed nothing, the same way a re-drive of a job that is not dead-lettered is a `409`. `409 JOB_NOT_CANCELLABLE` for a pipeline's `pipeline.finalize`, which is what finishes the pipeline (§6.3e) |
 | `POST` | `/pipelines` | access | **`202`** / `400` / `422` / `429` | An import that goes on to enrich and image the products it imported, then sums them up. `{ key }`, an upload as `import.csv` takes it, and an `Idempotency-Key`. The same `400`, `422`s and `429` as `POST /jobs` for an `import.csv`, a replay included; `429 TOO_MANY_RUNNING_PIPELINES` while another of the caller's pipelines is running (D32). See §6.3e |
 | `GET` | `/pipelines/:id` | access | `200` | Its status, how many of its jobs of each type are in each status, and the summary once finished. 404 for a pipeline you don't own. See §6.3e |
-| `POST` | `/api-keys` | session | **`201`** / `403` / `429` | `{ name, scopes }` → the key's view with `key`, the secret, which is in this response and nowhere else. `403 API_KEYS_DISABLED` while the operator has keys turned off; `429 TOO_MANY_API_KEYS` when the caller already has an unrevoked key. See §6.3f |
+| `POST` | `/api-keys` | session | **`201`** / `403` / `429` | `{ name, scopes }` → the key's view with `key`, the secret, which is in this response and nowhere else. `403 API_KEYS_DISABLED` while the operator has keys turned off; `429 TOO_MANY_API_KEYS` when the caller already has as many switched-on keys as its plan allows, one on Free and five on Pro (BILLING_SPEC B5). See §6.3f |
 | `GET` | `/api-keys` | session | `200` | The caller's keys, newest first, revoked ones included; never the secret or its hash |
 | `POST` | `/api-keys/:id/revoke` | session | `200` | Revokes the key at once (A25). A key already revoked answers the same, its `revokedAt` unchanged. 404 for a key you don't own |
 | `GET` | `/admin/api-keys` | admin | `200` / `403` | Every account's keys, newest first, each with its `owner` (`id`, `email`); never the secret or its hash. Filter `?email=`, `?status=active\|revoked`; paged like `/jobs`. See §6.3f |
 | `POST` | `/admin/api-keys/revoke` | admin | `200` / `403` | `{ email?, dryRun? }` → `{ matched, revoked }`: every unrevoked key, or the ones of the account with that email. `dryRun` counts and revokes none. `403` for anyone without the `ADMIN` role. See §6.3f |
+| `GET` | `/billing` | session | `200` | The account's `plan`, `billingEnabled`, its `subscription` as last synced (or `null`), its `limits` and its `usage` this month ([BILLING_SPEC](BILLING_SPEC.md) B7). Answers with billing off too |
+| `POST` | `/billing/checkout` | session | `200` / `409` / `503` | `{ url }`: a Stripe Checkout page for Pro. Makes the account's Stripe customer the first time, under its lock. Grants nothing: only the webhook's sync does (B4). `409 ALREADY_SUBSCRIBED` on Pro, or when Stripe already holds a Pro payment the webhook has not brought in; `503 BILLING_DISABLED` without Stripe. A customer Stripe no longer has is replaced (BILLING_SPEC B4.1) |
+| `POST` | `/billing/portal` | session | `200` / `409` / `503` | `{ url }`: a Stripe Customer Portal page. `409 NO_SUBSCRIPTION` for an account that never opened checkout, or whose customer Stripe no longer has, which is then forgotten and the account on Free (BILLING_SPEC B4.2) |
+| `POST` | `/billing/webhook` | Stripe's signature | `200` / `400` / `503` | Stripe's events, verified over the raw body; outside `/docs` and the rate limits. Stores an event that can change a plan once, queues its sync on `relay-billing`, and answers `{ outcome }` (`queued`, `already-processed`, `ignored`). `400 WEBHOOK_SIGNATURE_INVALID` for a missing, wrong or stale signature, storing nothing ([BILLING_SPEC](BILLING_SPEC.md) B4.3) |
 | `POST` | `/uploads` | access | `200` / `429` | A signed upload slip for one CSV, sent straight to S3 — the API never sees the file. `429 TOO_MANY_UPLOADS` past 20 in 24 hours (D32). See §6.3a |
 | `GET` | `/docs` | — | `200` | The API reference, Swagger UI. `/docs/openapi.json` is the OpenAPI document. See §6.5 |
 | `GET` | `/health` | — | `200` | Liveness — process is up. No dependency checks |
@@ -645,12 +654,14 @@ the header names the columns after parsing rather than through the parser's own 
 option: that option skips the hook for every field past the header's last.
 Rows written before a bad file is discovered stay written.
 
-**The store's limit.** A store holds at most 5 000 products (D32, §15.2). A row for a sku the store
+**The store's limit.** A store holds at most its plan's products: 500 on Free, 5 000 on Pro, which
+is the most any store may hold (D32, §15.2, BILLING_SPEC B2). A row for a sku the store
 has is always written; a new sku only while there is room, in the file's order, counted under the
 account's lock so two imports into one store cannot both take its last places. A row past the
 limit is counted with the bad rows, sampled with its line and the reason `The store already holds
-the most products it can (5000); this row's sku would be another`, and listed in the error report
-in its place in the file. The report finds those rows as the import left them, valid with no
+the most products the Free plan allows (500); this row's sku would be another`, and listed in the
+error report in its place in the file. The reason names the plan the row was refused under, which
+the checkpoint carries: the account's plan may change before the report is written. The report finds those rows as the import left them, valid with no
 product, and looks their skus up only when the import refused some.
 
 **Progress and cancellation.** After each batch the job reports `processed` — rows read so far,
@@ -823,7 +834,9 @@ requests, corrective ones included. They are columns of the job, added to as eac
 before it is checked: a provider charges for a reply whether or not it is any use, and whether or
 not the attempt that asked goes on to succeed. Kept in the result instead, a retry, a 429 or a
 crash would take what it had spent with it. A refused request costs nothing and records nothing.
-The cost is the provider's `price` — dollars per million tokens, in and out — at the time; the fake
+A request that timed out may have been answered and billed after the worker stopped waiting, so
+it records the most it could have cost: the bytes sent as tokens in, and the reply's whole
+`max_tokens` out (BILLING_SPEC B6). The cost is the provider's `price` — dollars per million tokens, in and out — at the time; the fake
 charges nothing, but declares 1 and 5 so the estimate has something to show. `GET /jobs/:id` shows
 them for every job as `modelUsage: { tokensIn, tokensOut, estimatedCostUsd }`, zeros for a job that
 asked no model. _Built in D.6._
@@ -864,11 +877,21 @@ corrective request is refused too — and Sonnet and Opus ask the API to retry a
 model first. Its tokens are the API's `usage`, priced at the model's list price. The SDK retries
 nothing: a 429 with a `Retry-After` becomes the queue's pause above, and anything else — a 429
 without one, which is a spent monthly limit, a 5xx, a request still unanswered after 60 s, a
-refused key — fails the attempt. Changing the instructions raises the version in a product's
+refused key — fails the attempt. The unanswered one is `LlmTimeoutError`, carrying the most it
+could have cost, which the handler records before the attempt fails. Changing the instructions raises the version in a product's
 enrichment hash, so every product is asked again; it was raised once, to 2, for these.
 `npm run test:live` asks the real model about three products, then runs a pipeline of 24 through
 the API and a worker told to use it, and checks each product's category and each batch's cost.
 Billed to the key in `.env`: run by hand only, never in CI. _Built in J.1; the pipeline in J.2._
+
+**What it may spend** (PI, I.2; [BILLING_SPEC](BILLING_SPEC.md) B6). Before its first request a
+batch takes its products from the account's allowance for the month — 100 on Free, 5 000 on Pro
+— whole or not at all, through the `SideEffect` `<jobId>:quota` (D27), so a job is counted once
+however often it runs. Products already enriched for their text are not sent and not counted.
+Before every request, the first and the corrective, the server's spend for the UTC day is
+compared with `AI_DAILY_BUDGET_USD`; each request's cost is added to it as it is added to its
+job. A batch either check refuses asks nothing: its products fail with the reason, which names
+the limit and when it resets, and are asked again the next time they are named.
 
 The corrective request names only the products that need it, each with its reason, and only the
 text the model needs — sku, name and description, never an id or the owner. A failure clears any
@@ -1023,6 +1046,7 @@ be guessed, and a key is checked on every request, where a slow hash would cost 
 **Using it.** `Authorization: Bearer relay_…`, the header a login token uses — and which request
 logs already redact; the line that closes a request names the key by its id (§12.1).
 `ApiKeyGuard`, beside `JwtAuthGuard`, lets it in: `401` for a key no unrevoked key hashes to,
+`403 API_KEY_DISABLED` for one the account's plan switched off (below),
 `403 API_KEY_NOT_ALLOWED` on a route for a person, `403 API_KEY_SCOPE_MISSING` for a method its
 scopes do not cover. A key acts as its owner: the same ownership checks, the same rate limits and
 caps, counted per account (D32). `read` lets it make the `GET` requests of jobs, pipelines and
@@ -1038,9 +1062,13 @@ instance, with no restart. The lookup is one indexed read.
 through rather than as part of it: a key in a tight loop must not turn every request into a
 write, and a failed write is logged, never a failed request.
 
-An account holds **one** unrevoked key (`429 TOO_MANY_API_KEYS`): a seller connects one system,
-and there is one key to account for. Rotating it means revoking the old key before making the new
-one, so the seller's script is without a key for the moment in between.
+An account holds as many switched-on keys as its plan allows (`429 TOO_MANY_API_KEYS`):
+**one on Free**, five on Pro ([BILLING_SPEC](BILLING_SPEC.md) B2). On Free a seller connects one
+system, and there is one key to account for. Rotating it means revoking the old key before making
+the new one, so the seller's script is without a key for the moment in between. A downgrade
+revokes nothing: it switches off all but the oldest keys up to the new limit (`disabledAt`), and
+an upgrade switches them back on (B5). A switched-off key counts against no limit, and can still
+be revoked.
 
 **The operator's control**, for the `ADMIN` role only. `GET /admin/api-keys` lists every
 account's keys with their owner and `lastUsedAt`, so a revoke is not made blind.
@@ -1391,6 +1419,15 @@ Three rules that are checkable in review:
    every listening client is permanently wrong (§9.3). The same ordering rule applies to cache
    invalidation: commit first, then publish.
 
+**The one exception: Stripe, under the account's lock** (BILLING_SPEC B4.1, B4.4). Two
+transactions call Stripe on purpose. The billing sync lists the customer's subscriptions inside
+the transaction holding the account's lock, because that lock is what orders two syncs' reads:
+fetched before it, an older read could be written after a newer one. Checkout creates the Stripe
+customer inside it, with the idempotency key `relay-customer:<userId>`, so a rolled-back
+transaction's customer is the one Stripe returns on the retry. Each makes one request, bounded:
+the SDK gives up after 5 s and never retries, and the transaction's timeout is 10 s. Any other
+call out of a transaction is still a violation of rule 2.
+
 ### 7.9 Requests to a URL a user supplied
 
 A product's `imageUrl` is the seller's, and the worker fetches it from inside our network. Left
@@ -1440,6 +1477,11 @@ Two queues, with the BullMQ **job name** set to the `Job.type`: `relay-ai` for `
 and the row records it, so a delivery goes where its row says whatever a later deploy routes the
 type to. A row naming a queue the running deploy does not know stays unpublished, holding nothing
 else back.
+
+A third, `relay-billing`, carries no `Job`: each entry is a stored Stripe event whose account the
+worker syncs ([BILLING_SPEC](BILLING_SPEC.md) B4.3, B4.4). The webhook queues it directly, not
+through the outbox: it answers Stripe only once the entry is queued, so a failure before that is
+a non-2xx Stripe delivers again, and Stripe's retries do the outbox's work.
 
 > **Corrected 2026-10-16:** originally specified as `relay:jobs`. BullMQ v6 rejects a queue name
 > containing `:`, which it reserves as its Redis key separator (`Error: Queue name cannot
@@ -1746,6 +1788,10 @@ AppModule  (bootstrap: NestFactory.create)
 ├── UploadsModule           → UploadsController, UploadsService (signs upload slips)
 ├── ProductsModule          → ProductsController, ProductsService
 ├── ApiKeysModule           → ApiKeysController, ApiKeysService (§6.3f)
+├── BillingApiModule        → BillingController, BillingService, BillingWebhookController,
+│                             BillingWebhookService (BILLING_SPEC B4, B7)
+│    ├── imports BillingModule
+│    └── imports BullModule.registerQueue relay-billing               // PRODUCER ONLY
 └── providers               DatabasePoolMetrics (§12.3);
                             APP_GUARD: JwtAuthGuard, ApiKeyGuard, RateLimitGuard, RolesGuard —
                             in that order, which is the order they run (§10.2); APP_PIPE,
@@ -1756,9 +1802,12 @@ WorkerModule  (bootstrap: NestFactory.createApplicationContext)
 ├── MetricsModule.forRoot('worker'), JobMetrics, DatabasePoolMetrics
 │                           (served on METRICS_PORT when set, §12.3)
 ├── JobCoreModule
-├── BullModule.registerQueue relay-jobs, relay-ai                    // CONSUMER
+├── BullModule.registerQueue relay-jobs, relay-ai, relay-billing     // CONSUMER
 ├── JobsProcessor           (WorkerHost, relay-jobs)
 ├── AiJobsProcessor         (WorkerHost, relay-ai: a limiter and low concurrency, §8.4)
+├── BillingProcessor, BillingSyncService
+│                           (relay-billing: syncs the account a Stripe event names,
+│                            BILLING_SPEC B4.4)
 ├── JobQueues               (both queues by name, for whatever reads an entry: §8.1)
 ├── StrandedJobSweeper      (finishes jobs the queue stopped delivering, §7.6)
 └── ImageFolderSweeper      (deletes image folders no product uses, §6.3c)
@@ -1774,7 +1823,8 @@ JobCoreModule  (imported by BOTH roots: the domain, with no queue and no transpo
 
 Leaf modules both roots reach: StorageModule (StorageService, the one S3 client), OutboundModule
 (GuardedDownloader, §7.9), EnrichmentModule (`LLM_PROVIDER` → `FakeLlmProvider` or
-`ClaudeLlmProvider`, as the setting of the same name says, §6.3d).
+`ClaudeLlmProvider`, as the setting of the same name says, §6.3d), BillingModule (the plans'
+limits, the AI allowance, and `STRIPE_GATEWAY`: null while billing is off, BILLING_SPEC B9).
 ```
 
 `ProductsModule` reaches the worker through `JobCoreModule` with its controller; in an application
@@ -1868,10 +1918,11 @@ later (§6.3d). Revisit when a second store holds jobs.
 
 Validated at boot with a Zod schema through `@nestjs/config` (v12 accepts Standard Schema
 validators directly — no Joi). **Misconfiguration crashes startup, never a request at 3am.**
-`process.env` is read through `ConfigService`, with one exception: the worker's processor options
-(`WORKER_CONCURRENCY`, `AI_WORKER_CONCURRENCY`, `AI_QUEUE_LIMIT_*`) are read as their module
-loads, before Nest exists, which is why `worker.ts` loads `.env` first (§8.4). A config loader
-that fed only `ConfigService` would leave those four on their defaults.
+`process.env` is read through `ConfigService`, with two exceptions, each read as its module
+loads, before Nest exists: the worker's processor options (`WORKER_CONCURRENCY`,
+`AI_WORKER_CONCURRENCY`, `AI_QUEUE_LIMIT_*`), and `TEST_JOB_TYPES`, which decides the schema a
+`POST /jobs` decorator is handed. That is why `main.ts` and `worker.ts` load `.env` first (§8.4).
+A config loader that fed only `ConfigService` would leave those on their defaults.
 
 | Variable | Type | API | Worker | Notes |
 |---|---|---|---|---|
@@ -1893,14 +1944,20 @@ that fed only `ConfigService` would leave those four on their defaults.
 | `RELAY_FAULT_SKIP_ABANDON` | bool | — | ✓ | Tests only (A5d). Default `false` |
 | `RELAY_FAULT_AFTER_FAN_OUT` | bool | — | ✓ | Tests only (A23): fails an import's first attempt right after its fan-out commits. Default `false` |
 | `FAKE_LLM_DIRECTIVES` | bool | ✓ | ✓ | Tests only: the fake model obeys `[llm:…]` in product names (§6.3d). Default `false`; never in production |
+| `TEST_JOB_TYPES` | bool | ✓ | ✓ | Tests and the load box only: `POST /jobs` takes `MOCK` and `CHARGE` (§2). Default `false`; never in production. Read as `jobs.schema.ts` loads, since the submit's schema is a decorator's, so each entry point loads `.env` first |
 | `LLM_PROVIDER` | `fake` \| `claude` | ✓ | ✓ | Default `fake`. Which model answers `ai.enrich` (§6.3d). The API reads it only because it builds every handler; it never asks the model. Forced to `fake` in every test tier |
 | `LLM_MODEL` | enum | ✓ | ✓ | Default `claude-sonnet-5-5`; or `claude-opus-5-5`, `claude-haiku-5-5`. A model without a known price is refused |
 | `ANTHROPIC_API_KEY` | str? | — | ✓ | Required with `LLM_PROVIDER=claude`; blank reads as unset. Every request is billed to it (D33) |
+| `AI_DAILY_BUDGET_USD` | number? | — | ✓ | Required with `LLM_PROVIDER=claude`; blank reads as unset, which caps nothing. What the whole server may spend on the model in a UTC day, checked before every request ([BILLING_SPEC](BILLING_SPEC.md) B6) |
 | `LOG_LEVEL` | enum | ✓ | ✓ | |
 | `CORS_ORIGINS` | csv | ✓ | — | The origins a browser may call from, over HTTP and the socket alike. Empty: none (§15.2) |
 | `TRUST_PROXY` | hops or csv? | ✓ | — | The proxy whose `X-Forwarded-For` names the client: a hop count, or its addresses (`loopback`, `linklocal`, `uniquelocal`, an address, `address/bits`). Unset, blank or `false`: none, and the address is the connection's. `true` is refused, and so is an entry Express could not read, by name, before the API starts (§15.2) |
 | `RATE_LIMITS` | bool | ✓ | — | Default `true`. `false` only in the test tiers, which register every account from one address |
 | `API_KEYS_ENABLED` | bool | ✓ | — | Default `true`. `false` turns every API key off: none is made, none authenticates. Read at boot (§6.3f) |
+| `STRIPE_SECRET_KEY` | str? | ✓ | ✓ | Unset or blank turns billing off. A test-mode key (`sk_test_`, `rk_test_`) even on the live server; any other is refused at boot, since a live key would charge real cards ([BILLING_SPEC](BILLING_SPEC.md) B1, B8) |
+| `STRIPE_PRICE_PRO` | str? | ✓ | ✓ | Required with the key: the Pro price's id. Not secret |
+| `BILLING_RETURN_URL` | url? | ✓ | — | Required with the key: the dashboard page Checkout and the Portal return to, with `?checkout=success`, `?checkout=cancelled` or `?portal=closed` |
+| `STRIPE_WEBHOOK_SECRET` | str? | ✓ | — | Required with the key: the webhook endpoint's signing secret, `whsec_…` (BILLING_SPEC B4.3) |
 | `ARGONID_TIME_COST` / `ARGONID_MEMORY_COST` | int | ✓ | — | Defaults `2` and `19456` (KiB): OWASP's minimum for Argon2id. Every registration and login pays it, so raise them as far as the host's latency allows, never lower |
 | `AWS_REGION` | str | ✓ | ✓ | The bucket's region (D29) |
 | `S3_BUCKET` | str | ✓ | ✓ | The dev bucket locally and in CI, the prod bucket when deployed |
@@ -1997,6 +2054,7 @@ Verified 2026-09-01 against the official NestJS, BullMQ, and Prisma documentatio
 | `csv-parse` / `csv-stringify` | 7.x / 6.x | The import's streaming reader and its error report's writer (§6.3b) |
 | `sharp` | 0.35.x | Renders the image sizes (§6.3c) |
 | `@anthropic-ai/sdk` | 1.x | The Claude provider (§6.3d). Its own retries are off: the queue handles a 429, the job's attempts everything else |
+| `stripe` | 23.x | Billing (BILLING_SPEC). Each major pins the Stripe API version it speaks; its own retries are off, and the queue retries a sync |
 | `ipaddr.js` | 2.x | Classifies a resolved address as public or not, for the guarded downloader (§7.9) |
 | `zod` | 4.x | |
 | `nestjs-pino` + `pino` + `pino-http` | 5.x / 10.x / 11.x | pino 10 is required by nestjs-pino 5 |
@@ -2121,7 +2179,7 @@ cases.
 | **A7** | **Realtime reconciles.** Disconnect a client mid-processing, reconnect after completion | The client's state from `GET /jobs/:id` equals the terminal state — a missed WS event never leaves a client permanently wrong | 7 |
 | **A8** | **No status disagreement.** Only applicable if D4 chose "both" | After drain, no job's Redis-side state contradicts its Postgres state. **If this test cannot be written, D4 must be "Postgres only"** | 5 |
 | **A9** | **Holds under load.** V virtual users for T minutes, one worker killed mid-run | A2 and A3 still hold. Record p95 submit latency, throughput, max queue depth, drain time — **name the numeric targets before running**, or the result is unfalsifiable | 10 |
-| **A10** | **No side effect inside a transaction.** Enforced by review, not code — the `relay-reviewer` agent's checklist | Grep every `$transaction` block: it may write the ledger row, never perform the effect | ongoing |
+| **A10** | **No side effect inside a transaction.** Enforced by review, not code — the `relay-reviewer` agent's checklist | Grep every `$transaction` block: it may write the ledger row, never perform the effect. The one exception is the two Stripe calls under the account's lock (§7.8) | ongoing |
 | **A11** | **A cancelled job stops at a safe point.** Cancel a job mid-batch | `status = 'CANCELLED'`; effects committed **= batches completed before the flag was seen**, never a partial batch; cancelling an already-finished job is a no-op, not a status change. *In PA the per-step effect is the progress report; the ledger-count form needs batched effects and is asserted with the CSV import (PB)* | PA |
 | **A12** | **Progress cannot go backwards or be forged.** Report progress from a stale attempt | The stale write matches 0 rows; `progress.processed` is monotonic for the life of one submission. An operator re-drive clears it and the count starts again (D25) | PA |
 | **A12b** | **Progress is rate-limited, and the last value still lands.** Report 60 times across 3s, and 100 times as fast as the handler can (about 200 ms, inside one 500 ms window) | Events carrying `progress` are **> 1 and < 20**, not ~60; and the stored value equals the final report in both cases. The second case lands entirely inside one window, so only the processor's flush gets it out; a run slower than the window is reported skipped (inconclusive), since the window's timer may then have sent the last value | PA |
@@ -2141,7 +2199,7 @@ cases.
 | **A26** | **A key's plaintext exists nowhere.** Make a key and use it through both processes — a submit the worker runs, then a read — with JSON logs | The key's requests are logged under its `apiKeyId` with `Authorization` redacted, and the secret part is in neither process's log. Every textual column of every table is searched for it: none holds it; `ApiKey` holds the prefix and the SHA-256 | PF |
 | **A27** | **The backlog can be watched.** Submit 20 jobs with no worker running, then start one | Scraped from the API's own metrics port, `relay_queue_depth` rises by 20 and falls back to where it began; the worker's `relay_job_attempt_duration_seconds_count{outcome="succeeded"}` reaches 20. A job dead-lettered after it raises `relay_dead_letters` and counts as `dead_lettered` on the worker. Each process reports its own database pool | 8 |
 | **A28** | **A job's story is found by one id.** Under a chosen `X-Request-Id`, submit a job that fails twice, then re-drive it under another; and one that succeeds. Both processes log JSON, as in production | Under the submit's id: the API's lines for the submit, and every worker line of both attempts, the handler's included, each naming the job, its type and its attempt, ending in the dead letter. No line about the job is without it. The re-drive's runs are under the re-drive's id, none under the submit's. A succeeded job's lines end in one saying so | 8 |
-| **A29** | **A provider's rate limit slows only its own jobs.** The AI queue limited to 1 job a second; 4 `ai.enrich` jobs, then 3 `MOCK` jobs, queued before the worker starts | Every job `SUCCEEDED`, and every `ai.enrich` outbox row names `relay-ai`. The `ai.enrich` jobs started at least a window apart; every `MOCK` job finished before the second `ai.enrich` job started | PD |
+| **A29** | **A provider's rate limit slows only its own jobs.** The AI queue limited to 1 job a second; 4 `ai.enrich` jobs, then 3 `MOCK` jobs, queued before the worker starts | Every job `SUCCEEDED`, and every `ai.enrich` outbox row names `relay-ai`. The `ai.enrich` jobs were let go at least a window apart, timed by BullMQ's `processedOn` as each became active: a claim's `startedAt` adds the worker's latency, and the first after a start pays its cold start; every `MOCK` job finished before the second `ai.enrich` job started | PD |
 
 **A6 is written to fail against the phase-5 design.** The commit-then-enqueue gap is a knowingly
 accepted risk; A6 quantifies it rather than leaving it undocumented.
@@ -2330,8 +2388,10 @@ Limits are per route: a caller refused on one still reaches the others.
 | `POST /jobs/retry` | account | 10 a minute | Each call re-drives up to 1000 dead letters |
 | `POST /uploads` | account | 10 a minute | Each slip lets its holder store up to 50 MB |
 | `POST /pipelines` | account | 60 a minute | As a submit: one more is one more import, and the import's cap and one running pipeline bound the work |
-| `POST /api-keys` | account | 10 an hour | An account holds one unrevoked key; this bounds how often it can be replaced |
+| `POST /api-keys` | account | 10 an hour | An account holds one switched-on key on Free, five on Pro; this bounds how often they can be replaced |
 | `POST /admin/api-keys/revoke` | account | 10 a minute | One call can revoke every key there is |
+| `POST /billing/checkout`, `POST /billing/portal` | account | 20 an hour | Each call can make a session at Stripe; a person clicks a few |
+| `POST /billing/webhook` | — | none | Only Stripe calls it, signed; a `429` would only make Stripe send it again |
 
 - **Over the limit: `429 TOO_MANY_REQUESTS`, with `Retry-After` in seconds** — exposed through
   CORS, since a dashboard has to read it to know when to try again. The request that goes over,
@@ -2374,7 +2434,7 @@ holds at once.
 | `image.process` queued or running | 50 batches | `429 TOO_MANY_UNFINISHED_JOBS` | 2 500 products in flight; a larger catalog sends its next batch as one finishes |
 | `ai.enrich` queued or running | 10 batches | `429 TOO_MANY_UNFINISHED_JOBS` | The AI queue runs 20 a minute for every account together, first come first served: ten is half a minute of it, so one account's backlog never holds the others' back for longer |
 | Pipelines running | 1 | `429 TOO_MANY_RUNNING_PIPELINES` | Its batches count against no cap while they hold their place, so the run as a whole is limited |
-| Products | 5 000 | The import reports the row as invalid, with why | What `products/`, which never expires, holds images of — about 6 GB at worst — and what a pipeline makes batches from: at most 250 AI batches, about twelve minutes of the AI queue |
+| Products | 500 on Free, 5 000 on Pro (BILLING_SPEC B2) | The import reports the row as invalid, with why | What `products/`, which never expires, holds images of — about 6 GB at worst — and what a pipeline makes batches from: at most 250 AI batches, about twelve minutes of the AI queue |
 | Upload slips | 20 in any 24 hours | `429 TOO_MANY_UPLOADS` | Room many times over for a store re-uploading after a mistake. With the 7-day lifecycle, one account holds at most about 8 GB |
 
 - **`MOCK` and `CHARGE` have no cap:** they use neither the bucket nor the model, and the submit
@@ -2959,7 +3019,7 @@ to settle it.
 | D16 | ~~Do replays bypass the rate limiter?~~ | A client retrying with the same key gets `429` for a job already accepted | **DECIDED 2026-11-13** — no: a replay counts like any request, and its retry after `Retry-After` is answered with the accepted job. Below |
 | D35 | ~~Managed Postgres, or on the server~~ | Phase 11 buys the host | **DECIDED 2026-12-04** — on the server, beside the API. Neon's free hours run out by day 17 because the outbox relay reads the database every second; the other managed options are paid or keep no backup we can restore. Backups and the restore become ours (11.7). §15.4 |
 | D34 | Refuse new work while the backlog is deep? | A backlog that could approach what Redis holds — about 1 KB a waiting job, so a few hundred thousand in 512 MB — or callers for whom a long wait is worse than a refusal | **DEFERRED 2026-12-01** — measured in 10.5b: past the ceiling the excess waits in the queue or slows the submit; nothing is lost and no submit fails. §15.3 |
-| D33 | ~~A real language model, and what limits its spend~~ | The demo (PH) would show the fake | **DECIDED 2026-11-26** — Claude, opt-in, built before M10 (PJ). What a public deployment may spend is decided in M11. Below |
+| D33 | ~~A real language model, and what limits its spend~~ | The demo (PH) would show the fake | **DECIDED 2026-11-26** — Claude, opt-in, built before M10 (PJ). What a public deployment may spend: **decided 2026-12-09**, nothing. It stays on the fake until PI limits each account's spend. Below |
 | D32 | ~~Limits on the work an account can put on S3~~ | Registration is public and `POST /uploads` signs without limit | **DECIDED 2026-11-11** — planned now, built in phase 8 (M8.3). **Built 2026-11-16** (§15.2). Below |
 
 ### Forced earlier than planned by the real-job proposal
@@ -3131,6 +3191,8 @@ happen?*, not *do it again*.
 mechanism: `effectKey = '<jobId>:quota:<batchIndex>'`, amount in `detail`, and the `UsageCounter`
 aggregate updated in the same transaction as the ledger row. The only work is documenting the
 `effectKey` naming convention, which is currently an undocumented `'<jobId>:charge'`.
+**Specified 2026-12-09** ([BILLING_SPEC](BILLING_SPEC.md) B6): written `'<jobId>:quota'`, since
+each `ai.enrich` job is exactly one batch (D23) and its id already names it.
 
 **D11 — a bulk re-drive is a filter, a bounded transaction, and the outbox.**
 `POST /jobs/retry` takes a filter — type, error code, and a window over **when the job was
@@ -3247,7 +3309,9 @@ batches, so the longest such wait is about twelve minutes.
 **Extended 2026-11-25** (review fixes, R.3). `products/` never expires, and nothing bounded what
 one account put there: no limit on products, and sizes bounded by width only, so a tall source
 made 13 MB of them. Now 5 000 products a store, and each size fitted inside a square, about
-1.2 MB a product at worst: a full store holds about 6 GB, some $0.15 a month. A replaced URL's
+1.2 MB a product at worst: a full store holds about 6 GB, some $0.15 a month. Since PI (I.1) the
+limit is the plan's: 500 on Free, and on Pro this 5 000, which no plan exceeds
+([BILLING_SPEC](BILLING_SPEC.md) B2). A replaced URL's
 folder still goes a day after it falls idle (8.8).
 
 **Extended 2026-11-25** (review fixes, R.4). A slip is not spent by its first upload: until it
@@ -3267,7 +3331,9 @@ Opus. An account that kept the AI queue full for a day, 20 batches a minute, cou
 with Sonnet, or $740 if every batch also needed its corrective request. **Trigger:** M11 gives the deployed worker a key. Before that, either a daily AI budget
 per account — the cost each job records (D.6) is what it would count — or the deployment stays on
 the fake. Whatever is decided, the key's own account limit in the Anthropic Console is the ceiling
-nothing in Relay can exceed.
+nothing in Relay can exceed. **Decided 2026-12-09 (11.9): the deployment stays on the fake.**
+`deploy/compose.yml` sets `LLM_PROVIDER=fake`, and the server holds no key. Anyone may sign up
+there, so a key waits for PI's per-account limits.
 
 **D16 — a replay counts against the rate limit.** The limiter runs before the handler, so it
 cannot tell a replay from a new submit without a database read in front of it — the read the
@@ -3355,6 +3421,17 @@ A spec line that survives contact with code should be **edited, not defended**.
 | 2026-10-28 | §9.2 — `job.updated` carries `progress`, and progress emits are throttled to one per job per 500 ms with the last one always sent. The window governs the database write too: one clock, one staleness window, and it also bounds the write amplification a client could ask for with `steps: 100`. A12b registered for both halves. |
 | 2026-10-28 | §5, §6.2, §9.2, D22 — `CANCELLED` and `cancelRequested` added, with `POST /jobs/:id/cancel`. The API may finish only a `QUEUED` job; a `RUNNING` one is finished by the worker when its handler stops at a boundary. The worker checks the flag before claiming, so a cancel never strands a job and a retry never re-runs a cancelled handler. A cancel of a job that already succeeded or was dead-lettered is `409 JOB_ALREADY_FINISHED`; only an already-cancelled job answers `202`. §4.3's `progress` row corrected to `<=`. |
 | 2026-10-28 | §6.2, §14, D11 — **decided**: `POST /jobs/retry` re-drives dead letters by type, error code and dead-letter window, one bounded batch per call, writing outbox rows in the same transaction so the relay publishes them. A5c registered. The dead-letter error codes are one list the worker's writes are checked against at compile time. |
+| 2026-12-14 | §14 A29 — timed at the queue, not the claim. CI failed it twice, by 108 and 111 ms: the first claim after a worker starts pays its cold start, about 40 ms on a laptop and over 100 on CI, and `startedAt` carried it into the first gap. BullMQ's `processedOn`, stamped as the limiter lets a job go, held 1 002–1 005 ms apart in every local run. |
+| 2026-12-14 | §6.2, §6.3d — the review's three questions, answered (PI). A checkout lists the account's subscriptions from Stripe before the lock and refuses one Stripe already holds as Pro, though the webhook has not brought it in. A customer Stripe no longer has, as after the sandbox's test data is deleted, is forgotten with the subscription Relay held of it; checkout makes one in its place under an idempotency key of its own, and the Portal answers `409 NO_SUBSCRIPTION`. A model request that timed out records the most it could have cost, so the day's budget counts it (BILLING_SPEC B6). |
+| 2026-12-14 | §4.1, §4.10, §6.2, §6.3b, §7.8, §11, §13.2, §14 A10, §15.2 — review fixes, PI. A sync on the same plan no longer swaps keys: keys already on rank first. A batch the day's budget refuses gives back what an earlier, unanswered attempt took from the allowance (B6). An import's report names the plan its rows were refused under, which the checkpoint now carries. §7.8 records its one exception, the two Stripe calls under the account's lock; §11 its second read of `process.env`, `TEST_JOB_TYPES`. The spec catches up with PI: keys and products per plan, `stripeCustomerId` and `disabledAt`, the billing routes' rate limits, `stripe` 23.x. |
+| 2026-12-14 | §11, §15 — billing live in Stripe's sandbox, locally (PI, I.5, its first half): subscribe, cancel in the Portal, the period's end and a resent event, each through a real Stripe and the local webhook ([BILLING_SPEC](BILLING_SPEC.md) B9). `STRIPE_SECRET_KEY` refuses a live key at boot. `deploy/compose.yml` passes the four Stripe settings to the server's processes, empty by default, so billing stays off there until its `.env` has them. |
+| 2026-12-11 | §6.2, §8.1, §10, §11 — Stripe's webhook and the sync (PI, I.4). `POST /billing/webhook` verifies the raw body (`rawBody: true` in `APP_OPTIONS`, which `main.ts` and the tests share), stores a plan-changing event once in `StripeEvent`, and queues it on `relay-billing` with the row's id as the entry's. The worker's `BillingProcessor` lists the customer's subscriptions from Stripe under the account's lock, writes `Subscription`, applies the plan to API keys, and marks the event processed: nothing of the event is read but its customer, so order and repeats do not matter. `STRIPE_WEBHOOK_SECRET` required with the key. |
+| 2026-12-11 | §6.2, §11 — billing's routes (PI, I.3): `GET /billing`, `POST /billing/checkout` and `POST /billing/portal`, a login's only, Stripe behind a gateway the tests replace. `User.stripeCustomerId`, made under the account's lock. `STRIPE_SECRET_KEY` turns billing on, with `STRIPE_PRICE_PRO` and `BILLING_RETURN_URL` then required. Configuration is read from the validated values only (`skipProcessEnv`): a setting the schema read as unset, a blank one, had come back as its raw `''`, so a blank `AI_DAILY_BUDGET_USD` would have refused every batch. Register and login name the user's fields one by one, so a new column such as the Stripe customer is never answered by accident. |
+| 2026-12-10 | §6.3d, §11, D27, D33 — what the model may spend (PI, I.2). `ai.enrich` takes a batch's products from the account's monthly allowance before asking, whole or not at all, through `SideEffect` `<jobId>:quota` and `UsageCounter`, under the account's lock. Each request's cost is added to `AiSpendDay`, and `AI_DAILY_BUDGET_USD`, required with `LLM_PROVIDER=claude`, is checked before every request. A refused batch's products fail with the reason. |
+| 2026-12-09 | §6.3f, D32 — plans and their limits (PI, I.1). `Subscription` holds an account's plan, Free when there is none. The store's product limit and the API key limit are the plan's, read inside the transaction that acts on them, under the account's lock: 500 products and one key on Free, 5 000 and five on Pro. A downgrade deletes nothing. A store over its limit keeps its products and takes no new sku, and keys past the limit are switched off (`ApiKey.disabledAt`, `403 API_KEY_DISABLED`), oldest kept, and back on after an upgrade. |
+| 2026-12-09 | D27, D32, D33 — PI's spec written as [`BILLING_SPEC.md`](BILLING_SPEC.md). Free and Pro ($19 a month), Stripe in test mode. Free: 100 products sent to the model a month, 500 in the store, 1 API key. Pro: 5 000, 5 000 and 5. Pro's store stays at D32's 5 000, since test mode gives Pro to anyone. The plan is written only from a fetch from Stripe, by a sync on Relay's own `billing` queue under the account's lock. The AI allowance is taken through `SideEffect` as `'<jobId>:quota'`, and a server-wide `AI_DAILY_BUDGET_USD`, required with `LLM_PROVIDER=claude`, is checked before every request. |
+| 2026-12-09 | §2, §11 — `MOCK` and `CHARGE` are the tests' alone. `TEST_JOB_TYPES`, off by default, decides whether `POST /jobs` takes them; every test tier and the load box switch it on. Off, a submit naming one is a `400`, and neither is in `/docs`, the `type` filters or the metrics. The worker keeps their handlers, so a job made while it was on still runs. The API loads `.env` before any module, as the worker does, since the switch is read as the submit's schema loads. |
+| 2026-12-09 | D33 — 11.9 decided: the deployed worker stays on the fake model, and the server gets no key until PI limits each account's spend. M11 done, with 11.6 left out by decision (one API instance). PH done as the README: a diagram, the measured figures, and how to run A3 by its file's name. The compose file starting every service and the demo script were dropped by the owner. |
 | 2026-12-08 | §15.4 — 11.11 done: the first release went out by itself, at `8827212`. GitHub built the three images in 3 min and Systems Manager released them in 55 s; `/ready` answered. The role's trust policy names the repository by id: it has GitHub's immutable OIDC subject, and a policy naming it only by `owner/repo` refused the token. |
 | 2026-12-05 | §4.1, §6.2, §6.3, §6.3f, §11 — the fixes found after phase 11. Emails are lower-cased on the way in, and a migration lower-cases the stored ones and adds `CHECK (email = lower(email))`, so `Bob@x.com` and `bob@x.com` are one account. `TRUST_PROXY=false` or blank reads as `false`, not unset: `ConfigService` answered an unset value from `process.env`, and Express refused the raw `"false"` as a proxy's address, so the API did not start. `JOB_MAX_ATTEMPTS` removed: it was validated and never read, and a submit's default of 5 is the schema's. `GET /` is a 404, not "Hello World". The spec brought in line with the code: logout takes the access token and revokes every session; the bulk re-drive caps `ai.enrich` too; a submit answers with the whole job; a `read` key has no `GET` on uploads, which have none; a role reaches the token at a refresh too. |
 | 2026-12-04 | §15.4 — releases automated. After CI passes on a push to `main`, `deploy.yml` builds the ARM images and pushes them to GHCR, tagged with the commit. AWS Systems Manager then releases that commit on the server: an OIDC role trusted only for `main` may send only the `relay-release` document, which admits only a full commit hash. `release.sh` pins `RELAY_TAG`, pulls, starts the new release, and prunes old images. The server builds nothing; `compose.build.yml` keeps the build for rehearsals. No SSH from GitHub and no AWS key in it. |

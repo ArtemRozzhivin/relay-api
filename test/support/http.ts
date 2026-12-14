@@ -1,10 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import type { Server } from 'node:http';
 import type { NestExpressApplication } from '@nestjs/platform-express';
-import { Test } from '@nestjs/testing';
+import { Test, type TestingModuleBuilder } from '@nestjs/testing';
 import request from 'supertest';
 import { AppModule } from '../../src/app.module.js';
-import { configureApp } from '../../src/configure-app.js';
+import { APP_OPTIONS, configureApp } from '../../src/configure-app.js';
 
 const PASSWORD = 'password123';
 
@@ -15,14 +15,20 @@ const PASSWORD = 'password123';
  * `listen()`, not `init()`: against a server that is not already listening,
  * supertest binds and closes a port per request, and two concurrent requests
  * then race on the same server object and surface as ECONNRESET.
+ *
+ * @param override adjusts the module before it compiles: stands a fake in
+ * for Stripe, say.
  */
-export const startApp = async () => {
-  const moduleRef = await Test.createTestingModule({
-    imports: [AppModule],
-  }).compile();
-  const app = moduleRef.createNestApplication<NestExpressApplication>({
-    bodyParser: false,
-  });
+export const startApp = async (
+  override: (builder: TestingModuleBuilder) => TestingModuleBuilder = (
+    builder,
+  ) => builder,
+) => {
+  const moduleRef = await override(
+    Test.createTestingModule({ imports: [AppModule] }),
+  ).compile();
+  const app =
+    moduleRef.createNestApplication<NestExpressApplication>(APP_OPTIONS);
 
   configureApp(app);
   await app.listen(0);

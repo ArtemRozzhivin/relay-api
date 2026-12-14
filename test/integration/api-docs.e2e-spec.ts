@@ -41,6 +41,7 @@ interface Operation {
 
 type Document = {
   openapi: string;
+  info: { description: string };
   paths: Record<string, Record<string, Operation>>;
   components: { securitySchemes: Record<string, unknown> };
 };
@@ -81,6 +82,19 @@ describe('the API reference', () => {
       'apiKey',
       'session',
     ]);
+  });
+
+  // What a plan sells, as the code holds each account to it.
+  it("tells the plans' limits apart, in a table a seller reads", () => {
+    expect(document.info.description).toContain(
+      [
+        '| | Free | Pro |',
+        '| --- | --- | --- |',
+        '| Products in the store | 500 | 5 000 |',
+        '| Products sent to the AI in a month (UTC) | 100 | 5 000 |',
+        '| API keys switched on | 1 | 5 |',
+      ].join('\n'),
+    );
   });
 
   it("lists a client's routes, and not the operator's or the platform's", () => {

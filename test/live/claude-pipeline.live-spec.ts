@@ -112,7 +112,13 @@ describe('a pipeline, enriched by Claude', () => {
 
     harness = await RelayHarness.create();
     await harness.startApi();
-    worker = harness.startWorker('worker', { LLM_PROVIDER: 'claude' });
+    // A worker with claude needs a daily budget (BILLING_SPEC B6). Generous:
+    // the fake's pretend costs from today's other test runs count towards it,
+    // and this run spends about two cents.
+    worker = harness.startWorker('worker', {
+      LLM_PROVIDER: 'claude',
+      AI_DAILY_BUDGET_USD: '5',
+    });
     account = await harness.signUp('live');
   });
 

@@ -6,10 +6,18 @@ import {
 } from '@nestjs/swagger';
 import { z } from 'zod';
 import { failed } from './openapi-schemas.js';
+import { PLAN_LIMITS, type PlanLimits } from '../billing/plans.js';
 
 type Schema = NonNullable<
   NonNullable<OpenAPIObject['components']>['schemas']
 >[string];
+
+// From the limits the code holds them to, so the page cannot drift from them.
+// A space between thousands, as the error messages write them.
+const limitRow = (what: string, limit: keyof PlanLimits) =>
+  `| ${what} | ${[PLAN_LIMITS.FREE, PLAN_LIMITS.PRO]
+    .map((plan) => plan[limit].toLocaleString('en-US').replaceAll(',', ' '))
+    .join(' | ')} |`;
 
 const DESCRIPTION = `
 Relay runs a seller's catalog work in the background: CSV imports, product images, AI
@@ -24,10 +32,26 @@ Every route but registering, logging in and refreshing a session takes
 - **A session**: the \`accessToken\` \`POST /auth/login\` returns. It lasts 15 minutes; renew it with
   \`POST /auth/refresh\`. For a person.
 - **An API key**: \`relay_…\`, made with \`POST /api-keys\` while signed in. It lasts until revoked,
-  and its secret is shown once, when it is made. For a seller's own system. An account holds
-  one key at a time. A \`read\` key makes the \`GET\` requests of jobs, pipelines and products; a
-  \`write\` key the \`POST\`s of jobs, pipelines and uploads. A key is never accepted by \`/auth\`
-  or \`/api-keys\`.
+  and its secret is shown once, when it is made. For a seller's own system. An account holds as
+  many keys switched on as its plan allows (below). A \`read\` key makes the \`GET\` requests of
+  jobs, pipelines and products; a \`write\` key the \`POST\`s of jobs, pipelines and uploads. A key
+  is never accepted by \`/auth\`, \`/api-keys\` or \`/billing\`. A downgrade switches off the keys
+  past the plan's limit, newest first: they answer \`403 API_KEY_DISABLED\` until an upgrade
+  switches them back on.
+
+## Plans
+
+An account is on Free until it subscribes to Pro through \`POST /billing/checkout\`. \`GET /billing\`
+shows the plan, its limits and what the account has used.
+
+| | Free | Pro |
+| --- | --- | --- |
+${limitRow('Products in the store', 'products')}
+${limitRow('Products sent to the AI in a month (UTC)', 'aiProductsPerMonth')}
+${limitRow('API keys switched on', 'apiKeys')}
+
+An AI batch the month's allowance cannot hold is refused whole: its products fail with why, and
+the allowance is not touched. So are they when the server's AI budget for the day is spent.
 
 ## Every request that starts work takes an \`Idempotency-Key\`
 
@@ -47,8 +71,8 @@ A success is \`{ success: true, data, requestId }\`; a failure is
 Too many requests is \`429\` with a \`Retry-After\` in seconds. Too much unfinished work is \`429\`
 too, without one: an account holds at most 3 imports, 50 image batches and 10 AI batches queued
 or running, and runs one pipeline at a time. A place frees when one of them finishes; a
-pipeline's own batches take none. A store holds at most 5 000 products: an import reports a row
-for a new one past that as invalid, with why, and imports the rest.
+pipeline's own batches take none. A store holds at most its plan's products: an import reports a
+row for a new one past that as invalid, with why, and imports the rest.
 
 Lists are paged by cursor: pass the \`nextCursor\` a page returns as \`?cursor=\`, until it is
 \`null\`. Jobs come newest first, products by \`sku\`, and dead letters in the order they died,

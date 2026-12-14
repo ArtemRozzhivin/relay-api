@@ -35,7 +35,14 @@ export type RevokeMatchingInput = z.infer<typeof revokeMatchingSchema>;
 export const listAllApiKeysSchema = z
   .object({
     email: accountEmail().optional(),
-    status: z.enum(['active', 'revoked']).optional(),
+    // Revoked or not: `active` includes keys a downgrade switched off, which
+    // the operator still revokes like any other.
+    status: z
+      .enum(['active', 'revoked'])
+      .optional()
+      .describe(
+        'active: not revoked, switched off by a downgrade included; revoked: revoked',
+      ),
     limit: limitParam,
     cursor: cursorParam(
       z.object({
