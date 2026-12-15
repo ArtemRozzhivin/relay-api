@@ -3,19 +3,18 @@ import { PrismaService } from '../../prisma/prisma.service.js';
 import type { Pipeline } from '../../generated/prisma/client.js';
 import type { JobStatus } from '../../generated/prisma/enums.js';
 import {
-  IdempotencyKeyReusedError,
   PipelineNotFoundError,
   TooManyRunningPipelinesError,
   UploadNotFoundError,
 } from '../../common/errors/app-error.js';
 import { StorageService } from '../../storage/storage.service.js';
-import { uploadPrefix } from '../../storage/object-keys.js';
+import { isOwnUpload } from '../../storage/object-keys.js';
 import { lockAccount } from '../../prisma/account-lock.js';
 import { outboxEntry } from '../delivery/job-queue.js';
 import { pipelineKey } from '../engine/pipeline-keys.js';
 import type { ListPipelinesQuery, StartPipelineInput } from '../jobs.schema.js';
-import { JobsService } from './jobs.service.js';
-import { requestHash } from './request-hash.js';
+import { JobPublisher } from '../delivery/job-publisher.js';
+import { assertSameRequest, requestHash } from './request-hash.js';
 import { assertUnderCap } from './unfinished-caps.js';
 import { isUniqueViolation } from '../../prisma/unique-violation.js';
 import { toPage } from '../../common/pagination/cursor.js';
@@ -32,7 +31,7 @@ export class PipelinesService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly storage: StorageService,
-    private readonly jobs: JobsService,
+    private readonly publisher: JobPublisher,
   ) {}
 
   /**
@@ -105,11 +104,7 @@ export class PipelinesService {
           where: { userId_idempotencyKey: { userId, idempotencyKey } },
         });
 
-        // As for a submit: the unique index decided which request was first,
-        // and this only says whether the loser was a retry of it (D28).
-        if (existing.requestHash !== hash) {
-          throw new IdempotencyKeyReusedError();
-        }
+        assertSameRequest(existing.requestHash, hash);
 
         return { pipeline: await this.describeOne(existing), replayed: true };
       }
@@ -123,7 +118,7 @@ export class PipelinesService {
     // as a submit's is, whatever a worker does with the import meanwhile.
     const started = await this.describeOne(pipeline);
 
-    await this.jobs.publishNow(job, outboxId, correlationId);
+    await this.publisher.publishNow(job, outboxId, correlationId);
 
     return { pipeline: started, replayed: false };
   }
@@ -187,10 +182,7 @@ export class PipelinesService {
     idempotencyKey: string,
     key: string,
   ) {
-    if (
-      key.startsWith(uploadPrefix(userId)) &&
-      (await this.storage.exists(key))
-    ) {
+    if (await isOwnUpload(this.storage, userId, key)) {
       return;
     }
 

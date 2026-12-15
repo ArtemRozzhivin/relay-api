@@ -294,10 +294,10 @@ code it gives each item it sells), never by our `id`, so the SKU is the key an i
 | `priceCents` | `int` | Whole minor units, never a float. **DB** `CHECK (priceCents >= 0)` |
 | `currency` | `text` | ISO 4217. **DB** `CHECK (currency ~ '^[A-Z]{3}$')` |
 | `imageUrl` | `text?` | As written in the file — untrusted until phase C's outbound guard has checked it |
-| `imageStatus` | `text?` | `READY` or `FAILED`: what `image.process` concluded about `imageSourceUrl` (§6.3c). **DB** `CHECK` |
+| `imageStatus` | `Conclusion?` | `READY` or `FAILED`: what `image.process` concluded about `imageSourceUrl` (§6.3c). A Postgres enum |
 | `imageSourceUrl` | `text?` | The `imageUrl` that conclusion is about. Set exactly when `imageStatus` is (**DB** `CHECK`). Once an import replaces `imageUrl`, the two differ and the image reads as not processed yet — nothing has to clear the old conclusion |
 | `imageError` | `text?` | Why the image at `imageSourceUrl` could not be used. **DB** `CHECK`: only when `FAILED` — `IS NOT DISTINCT FROM`, so a reason on a product with no conclusion fails it |
-| `enrichmentStatus` | `text?` | `READY` or `FAILED`: what `ai.enrich` concluded from the input `enrichmentInputHash` names (§6.3d). **DB** `CHECK` |
+| `enrichmentStatus` | `Conclusion?` | `READY` or `FAILED`: what `ai.enrich` concluded from the input `enrichmentInputHash` names (§6.3d). A Postgres enum |
 | `enrichmentInputHash` | `text?` | SHA-256 of the name, description and instructions' version the conclusion was made from. Set exactly when `enrichmentStatus` is (**DB** `CHECK`). Once an import changes the text, the hash no longer matches and the product reads as not enriched yet — nothing has to clear the old conclusion |
 | `enrichmentError` | `text?` | Why the model's answer could not be used. **DB** `CHECK`: only when `FAILED` |
 | `category` | `ProductCategory?` | A Postgres enum of the 12 categories, so no value outside them can be stored. **DB** `CHECK`: set exactly when `READY` |
@@ -981,7 +981,9 @@ publishes (A24).
 **`pipeline.finalize`** is a job type no client submits: it is in `JobType`, so it needs a
 handler to build, and not in the submit union, so `POST /jobs` refuses it. It reads the
 pipeline's jobs, then writes the pipeline's `status`, `summary` and `finishedAt` in one update
-conditional on the status still being `RUNNING`, so a second delivery changes nothing. Its owner
+conditional on the status still being `RUNNING`, so a second delivery changes nothing. The read
+and the write are `JobTransitionService`'s, beside the counter's, so one service writes the
+`Pipeline` row; the handler only sums it up, and is given no `PrismaService`. Its owner
 cannot cancel it (`409 JOB_NOT_CANCELLABLE`): nothing would write a second, and the pipeline would
 stay `RUNNING`. _Built in E.3, with the counter._
 
@@ -1564,7 +1566,7 @@ rides along so the worker's logs join the submitting request's logs (§12.1).
 | Concurrency | `relay-jobs`: `5` per worker process (`WORKER_CONCURRENCY`); `relay-ai`: `2` (`AI_WORKER_CONCURRENCY`) |
 | Rate limit | `relay-ai` only: `AI_QUEUE_LIMIT_MAX` jobs start per `AI_QUEUE_LIMIT_DURATION_MS`, 20 a minute by default. Kept in Redis for the whole queue, so more workers do not raise it |
 | Instances | 1 in dev; ≥2 in the load test, to prove no double-processing |
-| Registration | `BullModule.registerQueue` for both queues **+** a `WorkerHost` class per queue — in the worker root only |
+| Registration | `JobDeliveryModule` registers every queue of `QUEUES`, in both roots; a `WorkerHost` class per queue is in the worker root only |
 
 Processor shape is BullMQ v6 / `@nestjs/bullmq` v12:
 
@@ -1796,10 +1798,11 @@ AppModule  (bootstrap: NestFactory.create)
 ├── AuthModule              → AuthController, AuthService, TokenService, PasswordService
 ├── JobsModule              → JobsController, JobsService, OutboxRelayService,
 │                             PipelinesController, PipelinesService (§6.3e),
-│                             QueueMetrics, JobQueues (§12.3)
+│                             JobPublisher (the direct path for both services, §4.5),
+│                             QueueMetrics (§12.3)
 │    ├── imports JobCoreModule, StorageModule
 │    ├── imports ScheduleModule.forRoot()                            // the relay's tick
-│    └── imports BullModule.registerQueue relay-jobs, relay-ai       // PRODUCER ONLY
+│    └── imports JobDeliveryModule                                   // PRODUCER ONLY
 ├── EventsModule            → EventsGateway (+ the bridge subscriber, D8)
 ├── HealthModule            → Terminus: Postgres + Redis
 ├── UploadsModule           → UploadsController, UploadsService (signs upload slips)
@@ -1819,19 +1822,24 @@ WorkerModule  (bootstrap: NestFactory.createApplicationContext)
 ├── MetricsModule.forRoot('worker'), JobMetrics, DatabasePoolMetrics
 │                           (served on METRICS_PORT when set, §12.3)
 ├── JobCoreModule
-├── BullModule.registerQueue relay-jobs, relay-ai, relay-billing     // CONSUMER
+├── JobDeliveryModule                                               // CONSUMER
+├── BullModule.registerQueue relay-billing
 ├── JobsProcessor           (WorkerHost, relay-jobs)
 ├── AiJobsProcessor         (WorkerHost, relay-ai: a limiter and low concurrency, §8.4)
 ├── BillingProcessor, BillingSyncService
 │                           (relay-billing: syncs the account a Stripe event names,
 │                            BILLING_SPEC B4.4)
-├── JobQueues               (both queues by name, for whatever reads an entry: §8.1)
 ├── StrandedJobSweeper      (finishes jobs the queue stopped delivering, §7.6)
 └── ImageFolderSweeper      (deletes image folders no product uses, §6.3c)
 
+JobDeliveryModule  (imported by BOTH roots: the job queues, with no processor)
+├── BullModule.registerQueue, one per name in `QUEUES` (relay-jobs, relay-ai)
+└── JobQueues               (every queue by name, for whatever reads an entry: §8.1)
+    A queue added to `QUEUES` is registered in both roots, and JobQueues reaches it.
+
 JobCoreModule  (imported by BOTH roots: the domain, with no queue and no transport)
 ├── imports RedisModule, StorageModule, ProductsModule, OutboundModule, EnrichmentModule
-├── JobTransitionService    (every guarded status transition, §7.3)
+├── JobTransitionService    (every guarded status transition, §7.3, a pipeline's included)
 ├── JobHandlerRegistry      (resolves Job.type → handler; refuses to construct if a
 │                            submittable type has none, so a gap fails at boot)
 ├── JobContextFactory       (the context a handler runs with: progress, checkpoints, stop)
@@ -2205,7 +2213,7 @@ cases.
 | **A15** | **The same file twice is one import.** Submit the same file with the same key | One `Job` row; the second response is the first job; product count unchanged | PB |
 | **A16** | **A hostile image URL reaches nothing private.** `http://localhost`, `http://169.254.169.254`, and a public DNS name resolving to a private address | All three rejected **after resolution, before connect**; the product fails, the batch does not | PC |
 | **A17** | **A permanent error does not burn the budget.** One batch: an image, a 404, a page, undecodable bytes, the metadata address | `attempts = 1` at `SUCCEEDED`; the four products `FAILED`, each with its reason; no backoff was waited (D31) | PC |
-| **A18** | **Image batches do not self-stall.** Five batches of 20 of the heaviest image the limits allow, at the worker's concurrency of 5, timed by a probe inside the real worker | Zero `stalled` events and every product `READY`; event-loop delay and Redis round trip under 1 s, against the 15 s a renewal may be late. A single 40 s main-thread freeze fails it with 5 stalls (D10) | PC |
+| **A18** | **Image batches do not self-stall.** Five batches of 20 of the heaviest image the limits allow, at the worker's concurrency of 5, timed by a probe inside the real worker | Zero `stalled` events and every product `READY`; event-loop delay and Redis round trip under 1 s, against the 15 s a renewal may be late. All five batches running at one moment, read from the jobs' `startedAt` and `finishedAt` (one fewer per batch retried after a failed download), so the load was the concurrency's: at a concurrency of 2 it fails, 2 at once. A single 40 s main-thread freeze fails it with 5 stalls (D10) | PC |
 | **A19** | **LLM output is untrusted input.** The fake model answers one batch with a category outside the list, and another with cut-off JSON, the corrective request included | Both jobs `SUCCEEDED` on attempt 1. Nothing is written for those products: `enrichmentStatus = 'FAILED'` with the reason, no category, no tags, and the reason shown in `GET /products`; the other product in the batch is `READY`. No `category` in the table is outside the list | PD |
 | **A20** | **Rate limits slow the queue, not the jobs.** 4 `ai.enrich` jobs of one attempt each, queued before a worker running one at a time; the fake model answers the first with a 429 and a `Retry-After` of 1 s | Every job `SUCCEEDED` at `attempts = 1`, every product `READY`. No job started within the second after the 429, and every one within 3 s of it: the queue waited as long as the provider asked, not a limiter window. The busy job ran again first | PD |
 | **A21** | **Re-enrichment of unchanged products is free.** Enrich 3 products, enrich them again, then once more after one product's description changed | Every job `SUCCEEDED`. The worker's log holds one request to the model for the first job, **none** for the second, with `alreadyReady = 3`, and one about 1 product for the third. `modelUsage` shows the first job's cost, the second's as zero, and the third's below the first's | PD |
@@ -2270,7 +2278,9 @@ reads from the job's own `startedAt` and `finishedAt`.
 
 **Integration specs share their setup.** `test/support/db.ts` builds the Nest module — always under
 the worker's env schema — and writes throwaway users and job rows; `test/support/http.ts` starts the
-app and registers an account over HTTP. Every spec deletes the users it made.
+app and registers accounts over HTTP through `trackedAccounts`, which deletes them all in one call,
+and `test/support/upload-form.ts` uploads a file through a slip (`uploadCsv`). Every spec deletes
+the users it made, and the assertion harness deletes the accounts `signUp()` made when it stops.
 
 Four traps found while building it, each of which had made a test lie:
 
@@ -3446,6 +3456,15 @@ A spec line that survives contact with code should be **edited, not defended**.
 | 2026-10-28 | §9.2 — `job.updated` carries `progress`, and progress emits are throttled to one per job per 500 ms with the last one always sent. The window governs the database write too: one clock, one staleness window, and it also bounds the write amplification a client could ask for with `steps: 100`. A12b registered for both halves. |
 | 2026-10-28 | §5, §6.2, §9.2, D22 — `CANCELLED` and `cancelRequested` added, with `POST /jobs/:id/cancel`. The API may finish only a `QUEUED` job; a `RUNNING` one is finished by the worker when its handler stops at a boundary. The worker checks the flag before claiming, so a cancel never strands a job and a retry never re-runs a cancelled handler. A cancel of a job that already succeeded or was dead-lettered is `409 JOB_ALREADY_FINISHED`; only an already-cancelled job answers `202`. §4.3's `progress` row corrected to `<=`. |
 | 2026-10-28 | §6.2, §14, D11 — **decided**: `POST /jobs/retry` re-drives dead letters by type, error code and dead-letter window, one bounded batch per call, writing outbox rows in the same transaction so the relay publishes them. A5c registered. The dead-letter error codes are one list the worker's writes are checked against at compile time. |
+| 2026-12-15 | §14 — A18 proves its batches ran at once: the most of its five jobs running at one moment, from their `startedAt` and `finishedAt`, must be five, less one per batch retried. It had shown only that none stalled, which a worker running them one by one passes too. 5 at once locally in 22 s; a worker at concurrency 2 fails it. Parked by the review of 2026-11-24. |
+| 2026-12-15 | §14 — shared test setup. `trackedAccounts(prefix, server)` in `test/support/http.ts` registers accounts and deletes them all in one call, replacing a wrapper twelve integration specs had copied; `uploadCsv` uploads through a slip, replacing two copies. The assertion harness now deletes every account `signUp()` made when it stops, after its processes are gone; it deleted none. Parked by the review of 2026-11-24. |
+| 2026-12-15 | §4.7 — `imageStatus` and `enrichmentStatus` are the enum `Conclusion` (`READY`, `FAILED`), where they were text with a `CHECK`, like every other status. Migration `20261215120000_product_conclusion_enum` converts every row as it is. Postgres re-reads a `CHECK` when its column changes type, and the four that compared a status with `'READY'::text` or `'FAILED'::text` would fail it, so the migration drops them and writes them again around the change; tests check each still refuses what it did. The code before this one writes plain strings, which the enum accepts, so a deploy's overlap is safe (checked by running the integration tests on the old client against the migrated database). Parked by the review of 2026-11-24. |
+| 2026-12-15 | §6.3b, §6.3d — one formatter of Zod issues, `describeIssues` in `common/validation`, for a model's reply and an import's row alike: each issue as `path: message`, an import naming only its first. A row's issue always names its column, so its text is unchanged. Parked by the review of 2026-11-24. |
+| 2026-12-15 | §6.3b — one way to read an import's file. The import, its error report and its fan-out each built the same stream pipeline over the upload; `readRows(file, consume)` builds it once, and the report's rows go through a pipeline of their own inside it. No behaviour changes; a unit test checks that a reader stopping early destroys the download. Parked by the review of 2026-11-24. |
+| 2026-12-15 | §7 — the processor's `run()` split by how an attempt ends. It had been some 240 lines, one `catch` holding the cancellation, the shutdown hand-back, the rate limit and the failure. Each ending is now a method — `endSucceeded`, `endStopped`, `endRateLimited`, `endFailed` — that writes its transition and returns the outcome it is timed under with the queue's answer, and `tellQueue` gives that answer. The outcome is still taken before the queue is told, so a hand-back the queue refuses is timed as one. No behaviour changes; unit tests added for the hand-back and for a success that cannot be written. Parked by the review of 2026-11-24. |
+| 2026-12-15 | §6.3e, §10.1 — one owner of the `Pipeline` row. The finalize's read and its once-only write of the final status move from the handler to `JobTransitionService` (`pipelineToFinish`, `finishPipeline`), beside the counter's writes; the handler keeps the summing up, and no handler is given `PrismaService` now. No behaviour changes. Parked by the review of 2026-11-24. |
+| 2026-12-15 | §10.1 — one accept flow for a submit and a pipeline. The direct enqueue (§4.5) is `JobPublisher`, which both services inject, so `PipelinesService` no longer injects `JobsService`. The upload check is `isOwnUpload` beside the upload keys, and the replay check `assertSameRequest` beside `requestHash`, each written once. No behaviour changes. Parked by the review of 2026-11-24. |
+| 2026-12-15 | §8.4, §10.1 — `JobDeliveryModule`: the job queues and `JobQueues`, built from `QUEUES`, imported by both roots. The list had been kept in five places (`QUEUES`, `JobQueues`' constructor, and each root's `registerQueue` and providers). Parked by the review of 2026-11-24. |
 | 2026-12-15 | §6.3d, §7.7 — a model outage reaches the owner in words. A 5xx, no connection, a refused key, a 429 with no `Retry-After` and a timeout had all been "Internal error"; each is now `LlmUnavailableError` or `LlmTimeoutError`, passed on as a `RetryableJobError` naming only a status. A 400 stays hidden: it is Relay's bug. An error can carry a `cause`, and `describeError` prints it after the error's own words. A22 checks the message on the dead-lettered batch. |
 | 2026-12-15 | §6.2, §15.2 — `POST /auth/password`, a password change while signed in. It ends every session of the account but the one it answers with, since a password changed because it leaked must not leave the leak signed in. A wrong current password is `403 WRONG_PASSWORD`, not 401, which a client reads as an expired session. A reset by email is not in it: Relay sends no email yet. |
 | 2026-12-15 | §6.2, D14 — `GET /products?q=`, and a `total`. A search in the sku or the name, in any case, and how many match on every page. Prisma's `contains` leaves `%` and `_` as LIKE wildcards ("50%" found "500 ml"), so the search escapes them, and the backslash that escapes them. No index for it: a store holds at most its plan's 5 000 products. |

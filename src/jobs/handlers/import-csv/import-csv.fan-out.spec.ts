@@ -61,7 +61,7 @@ describe('FanOutPlan', () => {
   });
 
   it('enriches again a product whose enrichment failed', () => {
-    const failed = { ...enriched('A'), enrichmentStatus: 'FAILED' };
+    const failed = { ...enriched('A'), enrichmentStatus: 'FAILED' as const };
 
     expect(skusOf([failed], 'enrich')).toEqual(['A']);
   });

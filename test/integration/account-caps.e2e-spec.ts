@@ -8,9 +8,9 @@ import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { StorageService } from '../../src/storage/storage.service.js';
 import type { Prisma } from '../../src/generated/prisma/client.js';
 import type { JobStatus } from '../../src/generated/prisma/enums.js';
-import { postUploadForm } from '../support/upload-form.js';
-import { registerAndLogin, startApp } from '../support/http.js';
-import { deleteUsers, seedPipeline } from '../support/db.js';
+import { uploadCsv } from '../support/upload-form.js';
+import { startApp, trackedAccounts } from '../support/http.js';
+import { seedPipeline } from '../support/db.js';
 import { whileLastPlaceIsTaken } from '../support/account-lock.js';
 
 // The documented numbers (§15.2), not the constants that hold them: a client
@@ -27,15 +27,7 @@ describe('per-account caps', () => {
   let app: INestApplication;
   let server: Server;
   let prisma: PrismaService;
-  const users: string[] = [];
-
-  const register = async (label: string) => {
-    const account = await registerAndLogin(server, `caps-${label}`);
-
-    users.push(account.userId);
-
-    return account;
-  };
+  const { register, deleteAll } = trackedAccounts('caps', () => server);
 
   beforeAll(async () => {
     ({ app, server } = await startApp());
@@ -43,7 +35,7 @@ describe('per-account caps', () => {
   });
 
   afterAll(async () => {
-    await deleteUsers(prisma, users);
+    await deleteAll(prisma);
     await app.close();
   });
 
@@ -101,15 +93,7 @@ describe('per-account caps', () => {
 
   // The file is checked at submit, so an import needs a real one. One is
   // enough for any number of jobs — which is the abuse the cap answers.
-  const uploaded = async (token: string) => {
-    const { body } = await slip(token);
-
-    expect(
-      (await postUploadForm(body.data, 'sku,name,price,currency\n')).status,
-    ).toBe(204);
-
-    return body.data.key as string;
-  };
+  const uploaded = (token: string) => uploadCsv(server, token);
 
   const submit = (
     token: string,

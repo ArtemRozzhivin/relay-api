@@ -1,6 +1,7 @@
 import { Logger } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 import {
+  DelayedError,
   RateLimitError,
   UnrecoverableError,
   type Job as QueueJob,
@@ -137,7 +138,8 @@ const processorFor = ({
   vi.spyOn(processor, 'worker', 'get').mockReturnValue({
     name: JOBS_QUEUE,
     opts: limited ? { limiter: { max: 20, duration: 60_000 } } : {},
-  } as Worker);
+    close: async () => {},
+  } as unknown as Worker);
 
   return { processor, errors, contexts, logContexts, pauses, registry };
 };
@@ -546,6 +548,76 @@ describe('JobsProcessor', () => {
       await processor.process(message);
 
       expect(await attemptsIn(registry)).toEqual([]);
+    });
+  });
+
+  // A success the database refused is no success: the attempt fails, and the
+  // queue retries it.
+  it('fails the attempt when its success cannot be written', async () => {
+    const { processor, errors, registry } = processorFor({
+      run: async () => ({ imported: 3 }),
+      transitions: {
+        succeed: async () => {
+          throw prismaFailure;
+        },
+      },
+    });
+
+    await expect(processor.process(message)).rejects.toBe(prismaFailure);
+    expect(errors).toEqual([
+      expect.objectContaining({ code: 'ATTEMPT_FAILED', message: hidden }),
+    ]);
+    expect(await attemptsIn(registry)).toEqual([
+      [{ type: 'import.csv', outcome: 'retrying' }, 1],
+    ]);
+  });
+
+  describe('a worker shutting down', () => {
+    const stoppedWhileShuttingDown = async (
+      moveToDelayed: () => Promise<void>,
+    ) => {
+      const release = vi.fn(async () => claimed);
+      const setup = processorFor({
+        run: async () => {
+          throw new JobCancelledError();
+        },
+        transitions: { cancel: async () => null, release },
+      });
+
+      await setup.processor.onModuleDestroy();
+
+      const result = setup.processor.process(
+        { ...message, moveToDelayed } as unknown as QueueJob<JobMessage>,
+        'a-token',
+      );
+
+      return { ...setup, release, result };
+    };
+
+    it('hands a job stopped at a safe point back, uncounted, for the next worker', async () => {
+      const moveToDelayed = vi.fn(async () => {});
+      const { release, result, registry } =
+        await stoppedWhileShuttingDown(moveToDelayed);
+
+      await expect(result).rejects.toBeInstanceOf(DelayedError);
+      expect(release).toHaveBeenCalledWith('a-job', claimed.lease);
+      expect(moveToDelayed).toHaveBeenCalledWith(expect.any(Number), 'a-token');
+      expect(await attemptsIn(registry)).toEqual([
+        [{ type: 'import.csv', outcome: 'handed_back' }, 1],
+      ]);
+    });
+
+    // The row already says the job is back in the queue, so the attempt is
+    // timed as handed back, whatever the queue then answers.
+    it('times a hand-back as one even when the queue refuses the move', async () => {
+      const { result, registry } = await stoppedWhileShuttingDown(async () => {
+        throw new Error('Missing lock for job a-job.1');
+      });
+
+      await expect(result).rejects.toThrow('Missing lock');
+      expect(await attemptsIn(registry)).toEqual([
+        [{ type: 'import.csv', outcome: 'handed_back' }, 1],
+      ]);
     });
   });
 });

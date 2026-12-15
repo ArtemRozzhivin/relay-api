@@ -5,8 +5,7 @@ import type { Server } from 'node:http';
 import request from 'supertest';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { mintApiKey } from '../../src/api-keys/api-key-secret.js';
-import { registerAndLogin, startApp } from '../support/http.js';
-import { deleteUsers } from '../support/db.js';
+import { startApp, trackedAccounts } from '../support/http.js';
 
 // Before the imports above run: AppModule validates its configuration as it
 // loads.
@@ -20,7 +19,7 @@ describe('API keys turned off', () => {
   let app: INestApplication;
   let server: Server;
   let prisma: PrismaService;
-  const users: string[] = [];
+  const { register, deleteAll } = trackedAccounts('keys', () => server);
 
   beforeAll(async () => {
     ({ app, server } = await startApp());
@@ -28,14 +27,12 @@ describe('API keys turned off', () => {
   });
 
   afterAll(async () => {
-    await deleteUsers(prisma, users);
+    await deleteAll(prisma);
     await app.close();
   });
 
   it('makes no key', async () => {
-    const { token, userId } = await registerAndLogin(server, 'keys-off');
-
-    users.push(userId);
+    const { token, userId } = await register('off');
 
     const { body } = await request(server)
       .post('/api-keys')
@@ -48,9 +45,7 @@ describe('API keys turned off', () => {
   });
 
   it('lets no key in, a key made before included', async () => {
-    const { userId } = await registerAndLogin(server, 'keys-off');
-
-    users.push(userId);
+    const { userId } = await register('off');
 
     const { key, prefix, hash } = mintApiKey();
 
@@ -67,9 +62,7 @@ describe('API keys turned off', () => {
   });
 
   it('still lets an owner see and revoke a key made before', async () => {
-    const { token, userId } = await registerAndLogin(server, 'keys-off');
-
-    users.push(userId);
+    const { token, userId } = await register('off');
 
     const { prefix, hash } = mintApiKey();
     const made = await prisma.apiKey.create({

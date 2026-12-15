@@ -1,17 +1,13 @@
+import type { Conclusion } from '../generated/prisma/enums.js';
 import { hashEnrichmentInput } from '../enrichment/enrichment-input.js';
 
-/**
- * What a handler concluded about one input of a product: `imageStatus` and
- * `enrichmentStatus` hold one of these, or nothing yet (a `CHECK`).
- */
-export type Conclusion = 'READY' | 'FAILED';
+export type { Conclusion };
 
 /** Where a product stands for its input as it is now. */
 export type ProductState = Conclusion | 'PENDING';
 
-// Text in the schema; anything but a conclusion reads as none.
-const concluded = (status: string | null): ProductState =>
-  status === 'READY' || status === 'FAILED' ? status : 'PENDING';
+const concluded = (status: Conclusion | null): ProductState =>
+  status ?? 'PENDING';
 
 /**
  * What image.process concluded about the product's current `imageUrl`
@@ -20,7 +16,7 @@ const concluded = (status: string | null): ProductState =>
  */
 export const imageState = (product: {
   imageUrl: string | null;
-  imageStatus: string | null;
+  imageStatus: Conclusion | null;
   imageSourceUrl: string | null;
 }): ProductState =>
   product.imageUrl !== null && product.imageSourceUrl === product.imageUrl
@@ -35,7 +31,7 @@ export const imageState = (product: {
 export const enrichmentState = (product: {
   name: string;
   description: string | null;
-  enrichmentStatus: string | null;
+  enrichmentStatus: Conclusion | null;
   enrichmentInputHash: string | null;
 }): ProductState =>
   product.enrichmentInputHash === hashEnrichmentInput(product)

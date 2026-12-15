@@ -9,8 +9,7 @@ import { StorageService } from '../../src/storage/storage.service.js';
 import { mintUploadKey } from '../../src/storage/object-keys.js';
 import { UPLOAD_MAX_BYTES } from '../../src/uploads/uploads.service.js';
 import { postUploadForm as send } from '../support/upload-form.js';
-import { registerAndLogin, startApp } from '../support/http.js';
-import { deleteUsers } from '../support/db.js';
+import { startApp, trackedAccounts } from '../support/http.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 
 // Against the real dev bucket (D29): what is under test is S3 enforcing the
@@ -23,15 +22,7 @@ describe('uploads', () => {
   let app: INestApplication;
   let server: Server;
   let storage: StorageService;
-  const users: string[] = [];
-
-  const register = async (label: string) => {
-    const account = await registerAndLogin(server, `upload-${label}`);
-
-    users.push(account.userId);
-
-    return account;
-  };
+  const { register, deleteAll } = trackedAccounts('upload', () => server);
 
   beforeAll(async () => {
     ({ app, server } = await startApp());
@@ -39,7 +30,7 @@ describe('uploads', () => {
   });
 
   afterAll(async () => {
-    await deleteUsers(app.get(PrismaService), users);
+    await deleteAll(app.get(PrismaService));
     await app.close();
   });
 

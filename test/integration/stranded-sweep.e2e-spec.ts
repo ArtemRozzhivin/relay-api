@@ -14,9 +14,10 @@ import { JobEventsPublisher } from '../../src/jobs/events/job-events.publisher.j
 import {
   AI_QUEUE,
   JOBS_QUEUE,
+  QUEUES,
   messageId,
 } from '../../src/jobs/delivery/job-queue.js';
-import { JobQueues } from '../../src/jobs/delivery/job-queues.js';
+import { JobDeliveryModule } from '../../src/jobs/delivery/job-delivery.module.js';
 import {
   StrandedJobSweeper,
   type SweepCandidate,
@@ -114,25 +115,17 @@ describe('the stranded-job sweep', () => {
         PrismaModule,
         RedisModule,
         BullModule.forRoot({ connection, prefix }),
-        BullModule.registerQueue({ name: JOBS_QUEUE }, { name: AI_QUEUE }),
+        JobDeliveryModule,
         LoggerModule.forRoot({ pinoHttp: { level: 'silent' } }),
       ],
-      providers: [
-        JobTransitionService,
-        JobEventsPublisher,
-        JobQueues,
-        StrandedJobSweeper,
-      ],
+      providers: [JobTransitionService, JobEventsPublisher, StrandedJobSweeper],
     });
 
     prisma = moduleRef.get(PrismaService);
     sweeper = moduleRef.get(StrandedJobSweeper);
     transitions = moduleRef.get(JobTransitionService);
     queues = Object.fromEntries(
-      [JOBS_QUEUE, AI_QUEUE].map((name) => [
-        name,
-        moduleRef.get<Queue>(getQueueToken(name)),
-      ]),
+      QUEUES.map((name) => [name, moduleRef.get<Queue>(getQueueToken(name))]),
     );
     worker = new Worker(JOBS_QUEUE, null, { connection, prefix });
 

@@ -10,7 +10,11 @@ import {
 import { PinoLogger } from 'nestjs-pino';
 import { JobTransitionService } from '../jobs/engine/job-transition.service.js';
 import { JobHandlerRegistry } from '../jobs/engine/job-handler.registry.js';
-import { JobContextFactory } from '../jobs/engine/job-context.factory.js';
+import {
+  JobContextFactory,
+  type ManagedJobContext,
+} from '../jobs/engine/job-context.factory.js';
+import type { Job, Prisma } from '../generated/prisma/client.js';
 import {
   JobCancelledError,
   JobRateLimitedError,
@@ -45,6 +49,38 @@ const ownerMessage = (error: unknown, correlationId: string) =>
 // delivery, each further one counts as an attempt, and the job ends as any
 // failure does. Twenty minutes of waiting at a Retry-After of a minute.
 export const FREE_HAND_BACKS = 20;
+
+// What a claim settles, carried to whichever ending the attempt reaches. Two
+// numbers, two jobs: `number` counts against the retry budget and is what logs
+// and errors show; `lease` is the ownership token every write carries. A
+// re-drive resets the first and never the second.
+interface Attempt {
+  jobId: string;
+  correlationId: string;
+  number: number;
+  maxAttempts: number;
+  lease: number;
+  lastAttempt: boolean;
+  message: QueueJob<JobMessage>;
+  token: string | undefined;
+}
+
+// What the queue is told once the attempt's transition is written.
+type QueueAnswer =
+  // The delivery is done; `result` is the job's, when it succeeded.
+  | { answer: 'complete'; result?: Prisma.InputJsonValue }
+  // Back to the queue at once, uncounted, for the next worker: a shutdown.
+  | { answer: 'hand_back' }
+  // Back to the head of a queue that waits first: a busy service.
+  | { answer: 'rate_limited' }
+  // Counted: retried after a backoff, unless it is an UnrecoverableError.
+  | { answer: 'fail'; error: unknown };
+
+// How an attempt ended: the outcome it is timed under, and the queue's answer.
+interface Ending {
+  outcome: AttemptOutcome;
+  queue: QueueAnswer;
+}
 
 /**
  * Runs the jobs one queue delivers. Each queue has a subclass below, which
@@ -109,36 +145,40 @@ abstract class QueueProcessor extends WorkerHost implements OnModuleDestroy {
       return;
     }
 
-    // Two numbers, two jobs: `attempt` counts against the retry budget and is
-    // what logs and errors show; `lease` is the ownership token every write
-    // carries. A re-drive resets the first and never the second.
-    const attempt = claimed.attempts;
-    const lease = claimed.lease;
-    // Decided once, here: the handler is told whether a failure now ends the
-    // job, and the catch below dead-letters by the same answer.
-    const lastAttempt = attempt >= claimed.maxAttempts;
+    const attempt: Attempt = {
+      jobId,
+      correlationId,
+      number: claimed.attempts,
+      maxAttempts: claimed.maxAttempts,
+      lease: claimed.lease,
+      // Decided once, here: the handler is told whether a failure now ends the
+      // job, and endFailed() dead-letters by the same answer.
+      lastAttempt: claimed.attempts >= claimed.maxAttempts,
+      message,
+      token,
+    };
 
     // Known only from the claim: the type is on the row, the attempt is this
     // one. assign() throws outside a log context, so run() is process()'s alone.
-    this.logContext.assign({ jobType: claimed.type, attempt });
+    this.logContext.assign({ jobType: claimed.type, attempt: attempt.number });
 
     const endAttempt = this.metrics.startAttempt(claimed.type);
-    // Until a branch below records one: a transition that throws leaves the
-    // attempt with no outcome written, and the queue delivers the job again.
+    // Until an ending is reached: a transition that throws leaves the attempt
+    // with no outcome written, and the queue delivers the job again.
     let outcome: AttemptOutcome = 'unrecorded';
 
     await this.events.jobUpdated(claimed);
 
     this.logger.log(
-      `Running job ${jobId} (${claimed.type}) attempt ${attempt}/${claimed.maxAttempts}`,
+      `Running job ${jobId} (${claimed.type}) attempt ${attempt.number}/${claimed.maxAttempts}`,
     );
 
     const context = this.contexts.create({
       jobId,
       userId: claimed.userId,
-      attempt,
-      lastAttempt,
-      lease,
+      attempt: attempt.number,
+      lastAttempt: attempt.lastAttempt,
+      lease: attempt.lease,
       progress: claimed.progress,
       checkpoint: claimed.checkpoint,
       stopping: () => this.stopping,
@@ -149,6 +189,26 @@ abstract class QueueProcessor extends WorkerHost implements OnModuleDestroy {
     });
 
     try {
+      const ending = await this.runHandler(claimed, context, attempt);
+
+      // Taken before the queue is told: a hand-back's move can throw, and the
+      // row already says how the attempt ended.
+      outcome = ending.outcome;
+
+      return await this.tellQueue(attempt, ending.queue);
+    } finally {
+      endAttempt(outcome);
+    }
+  }
+
+  // Runs the handler, then writes how the attempt ended: each ending below is
+  // one transition, its event and its log line.
+  private async runHandler(
+    claimed: Job,
+    context: ManagedJobContext,
+    attempt: Attempt,
+  ): Promise<Ending> {
+    try {
       const result = await this.handlers.run(claimed, context);
 
       // Before the transition, not after: a handler may report without
@@ -157,172 +217,215 @@ abstract class QueueProcessor extends WorkerHost implements OnModuleDestroy {
       // showing its second-to-last batch.
       await context.flush();
 
-      const succeeded = await this.transitions.succeed(jobId, lease, result);
-
-      outcome = succeeded ? 'succeeded' : 'superseded';
-
-      if (succeeded) {
-        await this.events.jobUpdated(succeeded);
-        this.logger.log(`Job ${jobId} succeeded on attempt ${attempt}`);
-      } else {
-        this.logger.warn(
-          `Job ${jobId} finished on attempt ${attempt} but that attempt no longer owns it`,
-        );
-      }
-
-      return result;
+      // Awaited here, inside the try: a success that cannot be written fails
+      // the attempt like any other error.
+      return await this.endSucceeded(attempt, result);
     } catch (cause) {
       // Same reason as the success path, and it matters more here: a retry keeps
       // the progress of the attempt that failed.
       await context.flush();
 
       if (cause instanceof JobCancelledError) {
-        const stopped = await this.transitions.cancel(jobId, lease);
-
-        if (stopped) {
-          outcome = 'cancelled';
-          await this.events.jobUpdated(stopped);
-          this.logger.log(
-            `Job ${jobId} cancelled at a safe point on attempt ${attempt}`,
-          );
-
-          return;
-        }
-
-        const released = this.stopping
-          ? await this.transitions.release(jobId, lease)
-          : null;
-
-        if (released) {
-          outcome = 'handed_back';
-          await this.events.jobUpdated(released);
-          this.logger.log(
-            `Job ${jobId} handed back at a safe point for the next worker; attempt ${attempt} not counted`,
-          );
-
-          // Back to the queue without failing: a thrown error would spend one
-          // of the queue's attempts and wait out a backoff first.
-          await message.moveToDelayed(Date.now(), token);
-
-          throw new DelayedError();
-        }
-
-        // shouldStop() is also true for an attempt that lost the job; the
-        // attempt that holds it now is the one entitled to finish it.
-        outcome = 'superseded';
-        this.logger.warn(
-          `Job ${jobId} stopped on attempt ${attempt}, which no longer owns it`,
-        );
-
-        // Returned, not thrown: stopping when asked is the job doing what it
-        // was told, so the queue records the delivery as complete rather than
-        // failed and schedules nothing.
-        return;
+        return this.endStopped(attempt);
       }
 
       // Only a queue with a limiter can be paused: BullMQ reads the pause on
       // no other, so there the job would be handed straight back and ask the
       // busy service again at once. On such a queue it is an ordinary failure.
       if (cause instanceof JobRateLimitedError && this.worker.opts.limiter) {
-        const { retryAfterMs } = cause;
+        const waiting = await this.endRateLimited(attempt, cause);
 
-        // The whole queue, not this job alone: every job on it would ask the
-        // same busy service. Kept in Redis, so every worker waits.
-        await this.queues.named(this.worker.name).rateLimit(retryAfterMs);
-
-        // Every start of this delivery but this one and those that failed: its
-        // hand-backs, and a stall or two. A re-drive is a new delivery, and
-        // starts the count again.
-        const handedBack = message.attemptsStarted - message.attemptsMade - 1;
-
-        if (handedBack < FREE_HAND_BACKS) {
-          const released = await this.transitions.release(jobId, lease);
-
-          if (released) {
-            outcome = 'rate_limited';
-            await this.events.jobUpdated(released);
-            this.logger.warn(
-              `Job ${jobId} found a service busy on attempt ${attempt}; its queue waits ${retryAfterMs} ms, and the attempt is not counted`,
-            );
-
-            // BullMQ puts the entry back at the head of the queue, without
-            // spending one of its attempts or waiting out a backoff.
-            throw new RateLimitError();
-          }
-
-          outcome = 'superseded';
-          this.logger.warn(
-            `Job ${jobId} found a service busy on attempt ${attempt}, which no longer owns it`,
-          );
-
-          // Returned, as for a cancellation: whoever owns the job now has its
-          // own delivery, and this one handed back would claim the job from
-          // them.
-          return;
+        if (waiting) {
+          return waiting;
         }
-
-        this.logger.warn(
-          `Job ${jobId} has found a service busy ${handedBack + 1} times in this delivery; attempt ${attempt} counts`,
-        );
       }
 
-      const detail = describeError(cause);
-      const reason = ownerMessage(cause, correlationId);
+      return this.endFailed(attempt, cause);
+    }
+  }
 
-      const isTerminal =
-        cause instanceof TerminalJobError ||
-        cause instanceof UnrecoverableError;
+  private async endSucceeded(
+    { jobId, lease, number }: Attempt,
+    result: Prisma.InputJsonValue,
+  ): Promise<Ending> {
+    const succeeded = await this.transitions.succeed(jobId, lease, result);
 
-      if (isTerminal || lastAttempt) {
-        const dead = await this.transitions.deadLetter(jobId, lease, {
-          code: isTerminal ? 'TERMINAL_FAILURE' : 'ATTEMPTS_EXHAUSTED',
-          ...(cause instanceof TerminalJobError && cause.reason
-            ? { reason: cause.reason }
-            : {}),
-          message: reason,
-          attempt,
-        });
+    if (!succeeded) {
+      this.logger.warn(
+        `Job ${jobId} finished on attempt ${number} but that attempt no longer owns it`,
+      );
 
-        outcome = dead ? 'dead_lettered' : 'superseded';
+      return { outcome: 'superseded', queue: { answer: 'complete', result } };
+    }
 
-        if (dead) {
-          await this.events.jobUpdated(dead);
+    await this.events.jobUpdated(succeeded);
+    this.logger.log(`Job ${jobId} succeeded on attempt ${number}`);
 
-          this.logger.error(
-            `Job ${jobId} dead-lettered after ${attempt} attempt(s): ${detail}`,
-          );
-        } else {
-          this.logger.warn(
-            `Job ${jobId} failed on attempt ${attempt}, which no longer owns it; dead-letter skipped`,
-          );
-        }
+    return { outcome: 'succeeded', queue: { answer: 'complete', result } };
+  }
 
-        throw new UnrecoverableError(reason);
-      }
+  // The handler stopped at a safe point: its owner asked it to, the worker is
+  // shutting down, or the attempt lost the job to another.
+  private async endStopped({ jobId, lease, number }: Attempt): Promise<Ending> {
+    const stopped = await this.transitions.cancel(jobId, lease);
 
-      const requeued = await this.transitions.requeueForRetry(jobId, lease, {
-        code: 'ATTEMPT_FAILED',
+    if (stopped) {
+      await this.events.jobUpdated(stopped);
+      this.logger.log(
+        `Job ${jobId} cancelled at a safe point on attempt ${number}`,
+      );
+
+      return { outcome: 'cancelled', queue: { answer: 'complete' } };
+    }
+
+    const released = this.stopping
+      ? await this.transitions.release(jobId, lease)
+      : null;
+
+    if (released) {
+      await this.events.jobUpdated(released);
+      this.logger.log(
+        `Job ${jobId} handed back at a safe point for the next worker; attempt ${number} not counted`,
+      );
+
+      return { outcome: 'handed_back', queue: { answer: 'hand_back' } };
+    }
+
+    // shouldStop() is also true for an attempt that lost the job; the
+    // attempt that holds it now is the one entitled to finish it.
+    this.logger.warn(
+      `Job ${jobId} stopped on attempt ${number}, which no longer owns it`,
+    );
+
+    // Complete, not failed: stopping when asked is the job doing what it was
+    // told, so the queue records the delivery as complete and schedules
+    // nothing.
+    return { outcome: 'superseded', queue: { answer: 'complete' } };
+  }
+
+  // No ending once the free hand-backs are spent: the attempt then fails, and
+  // counts, as any other.
+  private async endRateLimited(
+    { jobId, lease, number, message }: Attempt,
+    { retryAfterMs }: JobRateLimitedError,
+  ): Promise<Ending | null> {
+    // The whole queue, not this job alone: every job on it would ask the
+    // same busy service. Kept in Redis, so every worker waits.
+    await this.queues.named(this.worker.name).rateLimit(retryAfterMs);
+
+    // Every start of this delivery but this one and those that failed: its
+    // hand-backs, and a stall or two. A re-drive is a new delivery, and
+    // starts the count again.
+    const handedBack = message.attemptsStarted - message.attemptsMade - 1;
+
+    if (handedBack >= FREE_HAND_BACKS) {
+      this.logger.warn(
+        `Job ${jobId} has found a service busy ${handedBack + 1} times in this delivery; attempt ${number} counts`,
+      );
+
+      return null;
+    }
+
+    const released = await this.transitions.release(jobId, lease);
+
+    if (!released) {
+      this.logger.warn(
+        `Job ${jobId} found a service busy on attempt ${number}, which no longer owns it`,
+      );
+
+      // Complete, as for a cancellation: whoever owns the job now has its own
+      // delivery, and this one handed back would claim the job from them.
+      return { outcome: 'superseded', queue: { answer: 'complete' } };
+    }
+
+    await this.events.jobUpdated(released);
+    this.logger.warn(
+      `Job ${jobId} found a service busy on attempt ${number}; its queue waits ${retryAfterMs} ms, and the attempt is not counted`,
+    );
+
+    return { outcome: 'rate_limited', queue: { answer: 'rate_limited' } };
+  }
+
+  private async endFailed(
+    { jobId, correlationId, lease, number, maxAttempts, lastAttempt }: Attempt,
+    cause: unknown,
+  ): Promise<Ending> {
+    const detail = describeError(cause);
+    const reason = ownerMessage(cause, correlationId);
+
+    const isTerminal =
+      cause instanceof TerminalJobError || cause instanceof UnrecoverableError;
+
+    if (isTerminal || lastAttempt) {
+      const dead = await this.transitions.deadLetter(jobId, lease, {
+        code: isTerminal ? 'TERMINAL_FAILURE' : 'ATTEMPTS_EXHAUSTED',
+        ...(cause instanceof TerminalJobError && cause.reason
+          ? { reason: cause.reason }
+          : {}),
         message: reason,
-        attempt,
+        attempt: number,
       });
 
-      outcome = requeued ? 'retrying' : 'superseded';
+      if (dead) {
+        await this.events.jobUpdated(dead);
 
-      if (!requeued) {
-        this.logger.warn(
-          `Job ${jobId} failed on attempt ${attempt}, which no longer owns it; retry not scheduled`,
+        this.logger.error(
+          `Job ${jobId} dead-lettered after ${number} attempt(s): ${detail}`,
         );
       } else {
-        await this.events.jobUpdated(requeued);
-
         this.logger.warn(
-          `Job ${jobId} attempt ${attempt}/${claimed.maxAttempts} failed, will retry: ${detail}`,
+          `Job ${jobId} failed on attempt ${number}, which no longer owns it; dead-letter skipped`,
         );
       }
 
-      throw cause;
-    } finally {
-      endAttempt(outcome);
+      // Unrecoverable, so the queue's retries end where the row's did.
+      return {
+        outcome: dead ? 'dead_lettered' : 'superseded',
+        queue: { answer: 'fail', error: new UnrecoverableError(reason) },
+      };
+    }
+
+    const requeued = await this.transitions.requeueForRetry(jobId, lease, {
+      code: 'ATTEMPT_FAILED',
+      message: reason,
+      attempt: number,
+    });
+
+    if (!requeued) {
+      this.logger.warn(
+        `Job ${jobId} failed on attempt ${number}, which no longer owns it; retry not scheduled`,
+      );
+    } else {
+      await this.events.jobUpdated(requeued);
+
+      this.logger.warn(
+        `Job ${jobId} attempt ${number}/${maxAttempts} failed, will retry: ${detail}`,
+      );
+    }
+
+    return {
+      outcome: requeued ? 'retrying' : 'superseded',
+      queue: { answer: 'fail', error: cause },
+    };
+  }
+
+  // BullMQ reads the delivery's end from how process() ends: a return
+  // completes it; anything thrown spends one of its attempts and waits out a
+  // backoff, except DelayedError and RateLimitError, which put the entry back
+  // without either.
+  private async tellQueue({ message, token }: Attempt, queue: QueueAnswer) {
+    switch (queue.answer) {
+      case 'complete':
+        return queue.result;
+      case 'hand_back':
+        await message.moveToDelayed(Date.now(), token);
+
+        throw new DelayedError();
+      case 'rate_limited':
+        // At the head of the queue, which waits out the pause first.
+        throw new RateLimitError();
+      case 'fail':
+        throw queue.error;
     }
   }
 

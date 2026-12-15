@@ -6,9 +6,9 @@ import type { Server } from 'node:http';
 import request from 'supertest';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { pipelineKey } from '../../src/jobs/engine/pipeline-keys.js';
-import { postUploadForm } from '../support/upload-form.js';
-import { registerAndLogin, startApp } from '../support/http.js';
-import { deleteUsers, seedJob, seedPipeline } from '../support/db.js';
+import { uploadCsv } from '../support/upload-form.js';
+import { startApp, trackedAccounts } from '../support/http.js';
+import { seedJob, seedPipeline } from '../support/db.js';
 
 // POST /pipelines and GET /pipelines/:id (§6.3e): a pipeline and its import
 // are written together, once per key, and a client follows the run by the
@@ -17,28 +17,10 @@ describe('pipelines over HTTP', () => {
   let app: INestApplication;
   let server: Server;
   let prisma: PrismaService;
-  const users: string[] = [];
-
-  const register = async (label: string) => {
-    const account = await registerAndLogin(server, `pipelines-${label}`);
-
-    users.push(account.userId);
-
-    return account;
-  };
+  const { register, deleteAll } = trackedAccounts('pipelines', () => server);
 
   // The file is checked when the pipeline starts, so it needs a real one.
-  const uploaded = async (token: string) => {
-    const { body } = await request(server)
-      .post('/uploads')
-      .set('Authorization', `Bearer ${token}`);
-
-    expect(
-      (await postUploadForm(body.data, 'sku,name,price,currency\n')).status,
-    ).toBe(204);
-
-    return body.data.key as string;
-  };
+  const uploaded = (token: string) => uploadCsv(server, token);
 
   const start = (token: string, body: unknown, idempotencyKey = randomUUID()) =>
     request(server)
@@ -61,7 +43,7 @@ describe('pipelines over HTTP', () => {
   });
 
   afterAll(async () => {
-    await deleteUsers(prisma, users);
+    await deleteAll(prisma);
     await app.close();
   });
 
@@ -271,15 +253,10 @@ describe('listing pipelines', () => {
   let app: INestApplication;
   let server: Server;
   let prisma: PrismaService;
-  const users: string[] = [];
-
-  const register = async (label: string) => {
-    const account = await registerAndLogin(server, `pipelines-list-${label}`);
-
-    users.push(account.userId);
-
-    return account;
-  };
+  const { register, deleteAll } = trackedAccounts(
+    'pipelines-list',
+    () => server,
+  );
 
   const get = (token: string, path: string) =>
     request(server).get(path).set('Authorization', `Bearer ${token}`);
@@ -309,7 +286,7 @@ describe('listing pipelines', () => {
   });
 
   afterAll(async () => {
-    await deleteUsers(prisma, users);
+    await deleteAll(prisma);
     await app.close();
   });
 
