@@ -1173,7 +1173,8 @@ pass. Listed so they are not lost; R.5 did the small ones.
   is a migration
 - [x] **One way to read an import's file.** `import.csv` opens the upload and pipes it through the
   parser in three places that differ only in what consumes the rows — done 2026-12-15
-- [ ] **One formatter of Zod issues**, for a model's reply and an import's row alike
+- [x] **One formatter of Zod issues**, for a model's reply and an import's row alike — done
+  2026-12-15
 - [ ] **A18 to prove the batches ran at once.** It shows none stalled, not that two overlapped
 - [ ] **A14's eleven claims.** Twice on 2026-11-25 the import was claimed 11 times in a second
   with one queue delivery in Redis, then passed seven runs in a row on a clean database. Not

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { ProductCategory } from '../generated/prisma/enums.js';
 import { storableText } from '../common/validation/storable-text.js';
+import { describeIssues } from '../common/validation/describe-issues.js';
 import type { LlmReply } from './llm-provider.js';
 
 // A reason is shown to the product's owner, and the model chose the value.
@@ -27,13 +28,6 @@ export interface CheckedReply {
   /** Why each requested sku without an answer has none. */
   problems: Map<string, string>;
 }
-
-const describeIssues = (error: z.ZodError) =>
-  error.issues
-    .map(({ path, message }) =>
-      path.length > 0 ? `${path.join('.')}: ${message}` : message,
-    )
-    .join('; ');
 
 const skuOf = (item: unknown) =>
   typeof item === 'object' &&
