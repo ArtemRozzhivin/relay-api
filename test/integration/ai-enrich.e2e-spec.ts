@@ -36,6 +36,7 @@ import {
   seedJob,
 } from '../support/db.js';
 import { BillingModule } from '../../src/billing/billing.module.js';
+import { RetryableJobError } from '../../src/common/errors/app-error.js';
 import {
   AI_PRODUCTS,
   AiAllowanceService,
@@ -424,14 +425,30 @@ describe('the ai.enrich handler', () => {
       .run(context, { skus: ['LAMP', 'SOFA'] })
       .catch((error: unknown) => error);
 
-    expect(failed).toBeInstanceOf(Error);
-    expect(failed).not.toBeInstanceOf(JobRateLimitedError);
-    expect(failed).toMatchObject({ message: expect.stringMatching(/503/) });
+    // Words the owner is shown, not "Internal error".
+    expect(failed).toBeInstanceOf(RetryableJobError);
+    expect(failed).toMatchObject({
+      message: 'The AI model is unavailable: its API answered 503',
+    });
     expect(await stored(userId)).toEqual({
       LAMP: { status: null, category: null, tags: [], error: null },
       SOFA: { status: null, category: null, tags: [], error: null },
     });
     expect(usages).toEqual([]);
+  });
+
+  // Anything but an outage may be Relay's own mistake, and name a table or a
+  // host: it reaches the owner as "Internal error", as any other error does.
+  it('leaves an error the provider did not explain as it was thrown', async () => {
+    const userId = await store(['VASE', 'Vase']);
+    const { context } = contextOf(userId);
+    const unexplained = new Error('relation "Product" does not exist');
+
+    vi.spyOn(llm, 'enrich').mockRejectedValueOnce(unexplained);
+
+    await expect(handler.run(context, { skus: ['VASE'] })).rejects.toBe(
+      unexplained,
+    );
   });
 
   it('records nothing for a request the model refused as busy', async () => {
@@ -670,9 +687,14 @@ describe('the ai.enrich handler', () => {
         new LlmTimeoutError(worstCase, 60_000),
       );
 
-      await expect(
-        handler.run(first.context, { skus: ['MUG'] }),
-      ).rejects.toBeInstanceOf(LlmTimeoutError);
+      const failed = await handler
+        .run(first.context, { skus: ['MUG'] })
+        .catch((error: unknown) => error);
+
+      expect(failed).toBeInstanceOf(RetryableJobError);
+      expect(failed).toMatchObject({
+        message: 'The AI model gave no reply within 60000 ms',
+      });
       expect(first.usages).toEqual([
         {
           ...worstCase,

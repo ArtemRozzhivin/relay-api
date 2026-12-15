@@ -703,7 +703,7 @@ None blocks the deploy. Each one that changes the contract is mirrored in that g
   - product search and a total — done 2026-12-15;
   - password change and reset — the change done 2026-12-15; a reset needs email, which Relay
     doesn't send yet;
-  - a Claude outage that reaches its owner as more than "Internal error".
+  - a Claude outage that reaches its owner as more than "Internal error" — done 2026-12-15.
 - [ ] **Sign-in through the dashboard's server.** If the dashboard signs users in from its own
   server, every user shares that server's address and its 10 logins a minute. Decide when the
   dashboard's host is: Caddy trusting that server's `X-Forwarded-For`, or the browser calling the

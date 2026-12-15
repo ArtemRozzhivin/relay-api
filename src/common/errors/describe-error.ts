@@ -11,5 +11,13 @@ export const describeError = (error: unknown): string => {
     return [...new Set(error.errors.map(describeError))].join('; ');
   }
 
-  return error instanceof Error ? error.message : String(error);
+  if (!(error instanceof Error)) {
+    return String(error);
+  }
+
+  // A wrapped error's own words were written for someone else, a job's owner
+  // say; the log keeps what was underneath them too.
+  return error.cause === undefined
+    ? error.message
+    : `${error.message} (${describeError(error.cause)})`;
 };

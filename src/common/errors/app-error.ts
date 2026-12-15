@@ -13,8 +13,9 @@ export abstract class AppError extends Error {
   abstract readonly kind: ErrorKind;
   abstract readonly code: string;
 
-  constructor(message: string) {
-    super(message);
+  /** @param options `cause`: what went wrong underneath, for the log only. */
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = new.target.name;
   }
 }

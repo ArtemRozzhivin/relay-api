@@ -78,7 +78,11 @@ describe('A22 · a failed batch leaves its pipeline completed with errors', () =
     expect(failed).toMatchObject({
       status: 'DEAD_LETTERED',
       attempts: 5,
-      error: { code: 'ATTEMPTS_EXHAUSTED' },
+      // The outage in words for the owner, through the worker to the row.
+      error: {
+        code: 'ATTEMPTS_EXHAUSTED',
+        message: 'The AI model is unavailable: its API answered 503',
+      },
     });
 
     // Every job of the pipeline in a status a job can have; the run's errors

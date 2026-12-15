@@ -885,7 +885,13 @@ model first. Its tokens are the API's `usage`, priced at the model's list price.
 nothing: a 429 with a `Retry-After` becomes the queue's pause above, and anything else — a 429
 without one, which is a spent monthly limit, a 5xx, a request still unanswered after 60 s, a
 refused key — fails the attempt. The unanswered one is `LlmTimeoutError`, carrying the most it
-could have cost, which the handler records before the attempt fails. Changing the instructions raises the version in a product's
+could have cost, which the handler records before the attempt fails. The rest of those are
+`LlmUnavailableError`, whose message names only a status: "The AI model is unavailable: its API
+answered 529", "… Relay could not reach its API", "… its API refused Relay's key (401)", "… Relay's
+usage limit with it is reached (429)". The handler passes both on as a `RetryableJobError`, so the
+owner reads why rather than "Internal error"; the SDK's error is its `cause`, which the worker's log
+prints after it. A 400, a 404 or a 422 says Relay's request was wrong, Relay's bug: it stays the
+SDK's error, hidden from the owner like any other. Changing the instructions raises the version in a product's
 enrichment hash, so every product is asked again; it was raised once, to 2, for these.
 `npm run test:live` asks the real model about three products, then runs a pipeline of 24 through
 the API and a worker told to use it, and checks each product's category and each batch's cost.
@@ -3440,6 +3446,7 @@ A spec line that survives contact with code should be **edited, not defended**.
 | 2026-10-28 | §9.2 — `job.updated` carries `progress`, and progress emits are throttled to one per job per 500 ms with the last one always sent. The window governs the database write too: one clock, one staleness window, and it also bounds the write amplification a client could ask for with `steps: 100`. A12b registered for both halves. |
 | 2026-10-28 | §5, §6.2, §9.2, D22 — `CANCELLED` and `cancelRequested` added, with `POST /jobs/:id/cancel`. The API may finish only a `QUEUED` job; a `RUNNING` one is finished by the worker when its handler stops at a boundary. The worker checks the flag before claiming, so a cancel never strands a job and a retry never re-runs a cancelled handler. A cancel of a job that already succeeded or was dead-lettered is `409 JOB_ALREADY_FINISHED`; only an already-cancelled job answers `202`. §4.3's `progress` row corrected to `<=`. |
 | 2026-10-28 | §6.2, §14, D11 — **decided**: `POST /jobs/retry` re-drives dead letters by type, error code and dead-letter window, one bounded batch per call, writing outbox rows in the same transaction so the relay publishes them. A5c registered. The dead-letter error codes are one list the worker's writes are checked against at compile time. |
+| 2026-12-15 | §6.3d, §7.7 — a model outage reaches the owner in words. A 5xx, no connection, a refused key, a 429 with no `Retry-After` and a timeout had all been "Internal error"; each is now `LlmUnavailableError` or `LlmTimeoutError`, passed on as a `RetryableJobError` naming only a status. A 400 stays hidden: it is Relay's bug. An error can carry a `cause`, and `describeError` prints it after the error's own words. A22 checks the message on the dead-lettered batch. |
 | 2026-12-15 | §6.2, §15.2 — `POST /auth/password`, a password change while signed in. It ends every session of the account but the one it answers with, since a password changed because it leaked must not leave the leak signed in. A wrong current password is `403 WRONG_PASSWORD`, not 401, which a client reads as an expired session. A reset by email is not in it: Relay sends no email yet. |
 | 2026-12-15 | §6.2, D14 — `GET /products?q=`, and a `total`. A search in the sku or the name, in any case, and how many match on every page. Prisma's `contains` leaves `%` and `_` as LIKE wildcards ("50%" found "500 ml"), so the search escapes them, and the backslash that escapes them. No index for it: a store holds at most its plan's 5 000 products. |
 | 2026-12-15 | §4.9, §6.2 — `GET /pipelines`, and `?pipelineId=` on `GET /jobs`. The dashboard had no way to list past runs, or a run's jobs, without a pipeline's id and one request per job. The list pages as `/jobs` does, on a new `Pipeline (userId, createdAt DESC, id DESC)` index, and describes a page in two queries rather than two per pipeline. |

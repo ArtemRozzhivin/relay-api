@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CATEGORIES } from './taxonomy.js';
 import { FakeLlmProvider, SLOW_REPLY_MS } from './fake-llm.provider.js';
-import { LlmRateLimitError, type EnrichmentInput } from './llm-provider.js';
+import {
+  LlmRateLimitError,
+  LlmUnavailableError,
+  type EnrichmentInput,
+} from './llm-provider.js';
 
 const product = (sku: string, name: string): EnrichmentInput => ({
   sku,
@@ -140,7 +144,14 @@ describe('FakeLlmProvider', () => {
     const request = { products: [product('DOWN-1', 'Lamp [llm:down]'), mug] };
 
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      await expect(fake.enrich(request)).rejects.toThrow(/unavailable: 503/);
+      const failed = await fake
+        .enrich(request)
+        .catch((error: unknown) => error);
+
+      expect(failed).toBeInstanceOf(LlmUnavailableError);
+      expect(failed).toMatchObject({
+        message: 'The AI model is unavailable: its API answered 503',
+      });
     }
 
     await expect(fake.enrich({ products: [mug] })).resolves.toBeDefined();
