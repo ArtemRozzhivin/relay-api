@@ -1151,10 +1151,11 @@ The review of PC–PE (2026-11-24) proposed these too. Each is sound, and none i
 the code easier to change, at the cost of a change wide enough to deserve its own branch and test
 pass. Listed so they are not lost; R.5 did the small ones.
 
-- [ ] **One accept flow for a submit and a pipeline.** `PipelinesService.start` copies `submit`'s
+- [x] **One accept flow for a submit and a pipeline.** `PipelinesService.start` copies `submit`'s
   upload check and its replay on a taken idempotency key, and injects `JobsService` only for
   `publishNow`. Extract `isOwnUpload` beside the upload keys, and `publishNow` into a publisher in
-  `jobs/delivery/` that both services inject
+  `jobs/delivery/` that both services inject — done 2026-12-15, with the replay's hash check
+  beside `requestHash`
 - [ ] **One owner of the `Pipeline` row.** The finalize handler is the only handler given
   `PrismaService`, and writes the pipeline's final status itself while `JobTransitionService` writes
   its counter. Move the finalize read and write beside `leavePipeline`

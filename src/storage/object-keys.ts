@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { RENDERED_FORMAT } from '../images/image-output.js';
+import type { StorageService } from './storage.service.js';
 
 // Every key the bucket holds is built here, each under its account's id, so
 // what belongs to whom is readable from the key alone.
@@ -9,6 +10,18 @@ import { RENDERED_FORMAT } from '../images/image-output.js';
  * caller's own is a string comparison rather than a lookup.
  */
 export const uploadPrefix = (userId: string) => `uploads/${userId}/`;
+
+/**
+ * Whether a key names one of the account's own uploads that is still in the
+ * bucket: what a job or a pipeline that reads a file must name. A client that
+ * submits before S3 has answered its upload learns so at once, not from a
+ * dead letter.
+ */
+export const isOwnUpload = async (
+  storage: Pick<StorageService, 'exists'>,
+  userId: string,
+  key: string,
+) => key.startsWith(uploadPrefix(userId)) && (await storage.exists(key));
 
 /** A fresh key for one upload, minted by the server and never by the client. */
 export const mintUploadKey = (userId: string) =>
