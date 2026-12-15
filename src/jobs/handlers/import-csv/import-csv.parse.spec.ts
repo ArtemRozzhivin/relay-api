@@ -1,12 +1,7 @@
 import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
 import { describe, expect, it } from 'vitest';
 import { TerminalJobError } from '../../../common/errors/app-error.js';
-import {
-  nameColumns,
-  parseFile,
-  type ParsedRecord,
-} from './import-csv.parse.js';
+import { readRows, type ParsedRecord } from './import-csv.parse.js';
 
 const HEADER = 'sku,name,price,currency\n';
 
@@ -24,8 +19,8 @@ const read = async (chunks: Iterable<string>) => {
     })(),
   );
 
-  const finished = pipeline(body, parseFile(), nameColumns, async (rows) => {
-    for await (const row of rows as AsyncIterable<ParsedRecord>) {
+  const finished = readRows(body, async (rows) => {
+    for await (const row of rows) {
       records.push(row);
     }
   }).then(
@@ -99,5 +94,32 @@ describe('reading an import file', () => {
     const { error } = await read([`${'a,'.repeat(1500)}b\n1,2\n`]);
 
     expect((error as Error).message).toMatch(/line 1: a row has more than/);
+  });
+
+  // A cancelled import, or a write that failed, must not leave the download
+  // open behind it.
+  it('destroys the file when its reader stops early', async () => {
+    const file = Readable.from(
+      (function* () {
+        for (const chunk of repeat(10_000, 'MUG-1,Mug,4.50,EUR\n')) {
+          yield Buffer.from(chunk);
+        }
+      })(),
+    );
+    const seen: string[] = [];
+
+    await expect(
+      readRows(file, async (rows) => {
+        for await (const { record } of rows) {
+          seen.push(record.sku!);
+
+          if (seen.length === 2) {
+            throw new Error('stopped');
+          }
+        }
+      }),
+    ).rejects.toThrow('stopped');
+    expect(seen).toEqual(['MUG-1', 'MUG-1']);
+    expect(file.destroyed).toBe(true);
   });
 });

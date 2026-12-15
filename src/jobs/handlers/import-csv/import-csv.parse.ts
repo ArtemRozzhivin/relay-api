@@ -1,3 +1,5 @@
+import type { Readable } from 'node:stream';
+import { pipeline as streamPipeline } from 'node:stream/promises';
 import { parse } from 'csv-parse';
 import { TerminalJobError } from '../../../common/errors/app-error.js';
 import { readHeader } from './import-csv.row.js';
@@ -81,3 +83,21 @@ export async function* nameColumns(
     yield { record: named, info };
   }
 }
+
+/**
+ * One pass over an import file: its bytes parsed by {@link parseFile}, keyed
+ * by {@link nameColumns}, and handed to `consume` in file order. Every pass is
+ * built here, so each reads the rows, and counts the lines, alike.
+ *
+ * A pipeline rather than `.pipe()`: when `consume` stops early — a
+ * cancellation, a failed write — every stage is destroyed, the download
+ * included, instead of left open. While `consume` awaits, it asks for no more
+ * rows, so the parser stops and the download pauses.
+ *
+ * @throws TerminalJobError for a file the parser or the header refuses, and
+ * whatever `consume` throws.
+ */
+export const readRows = (
+  file: Readable,
+  consume: (rows: AsyncIterable<ParsedRecord>) => Promise<void>,
+) => streamPipeline(file, parseFile(), nameColumns, consume);

@@ -21,11 +21,7 @@ import {
   describeInvalidRow,
   IMPORT_COLUMNS,
 } from './import-csv.row.js';
-import {
-  nameColumns,
-  parseFile,
-  type ParsedRecord,
-} from './import-csv.parse.js';
+import { readRows } from './import-csv.parse.js';
 import { FanOutPlan } from './import-csv.fan-out.js';
 
 // One transaction per batch: short enough to keep each one's row locks brief,
@@ -193,71 +189,62 @@ export class ImportCsvJobHandler extends JobHandler<PayloadOf<'import.csv'>> {
     };
 
     try {
-      // A pipeline rather than .pipe(): when the loop stops early — a
-      // cancellation, a failed write — every stage is destroyed, the S3
-      // download included, instead of left open.
-      await streamPipeline(
-        file,
-        parseFile(),
-        nameColumns,
-        // While this awaits a write it asks for no more records, so the parser
-        // stops, the download pauses, and memory holds one batch however long
-        // the file is.
-        async (records: AsyncIterable<ParsedRecord>) => {
-          for await (const { record, info } of records) {
-            rows += 1;
+      // While this awaits a write it reads no more rows, so memory holds one
+      // batch however long the file is.
+      await readRows(file, async (records) => {
+        for await (const { record, info } of records) {
+          rows += 1;
 
-            // Still parsed, because only parsing finds where a CSV record ends
-            // — a quoted field may hold a newline — but neither checked nor
-            // written again.
-            if (rows <= resumeAfter) {
-              continue;
-            }
+          // Still parsed, because only parsing finds where a CSV record ends
+          // — a quoted field may hold a newline — but neither checked nor
+          // written again.
+          if (rows <= resumeAfter) {
+            continue;
+          }
 
-            const parsed = csvRowSchema.safeParse(record);
+          const parsed = csvRowSchema.safeParse(record);
 
-            if (parsed.success) {
-              batch.push(parsed.data);
-              lines.push(info.lines);
-            } else {
-              invalid += 1;
+          if (parsed.success) {
+            batch.push(parsed.data);
+            lines.push(info.lines);
+          } else {
+            invalid += 1;
 
-              if (invalidSamples.length < INVALID_SAMPLES) {
-                invalidSamples.push({
-                  line: info.lines,
-                  reason: describeInvalidRow(parsed.error),
-                });
-              }
-            }
-
-            // A resumed import never reaches this row again: whatever
-            // committed its checkpoint had already passed it.
-            if (rows === JUDGED_ROWS) {
-              judge();
-            }
-
-            if (batch.length === BATCH_SIZE) {
-              await write();
-
-              // Between batches, never inside one: a stopped import has
-              // committed whole batches and started none it did not finish.
-              if (await context.shouldStop()) {
-                throw new JobCancelledError();
-              }
+            if (invalidSamples.length < INVALID_SAMPLES) {
+              invalidSamples.push({
+                line: info.lines,
+                reason: describeInvalidRow(parsed.error),
+              });
             }
           }
 
-          // A file shorter than the judged rows is judged whole, still
-          // before its only batch is written.
-          if (rows < JUDGED_ROWS) {
+          // A resumed import never reaches this row again: whatever
+          // committed its checkpoint had already passed it.
+          if (rows === JUDGED_ROWS) {
             judge();
           }
 
-          if (batch.length > 0) {
+          if (batch.length === BATCH_SIZE) {
             await write();
+
+            // Between batches, never inside one: a stopped import has
+            // committed whole batches and started none it did not finish.
+            if (await context.shouldStop()) {
+              throw new JobCancelledError();
+            }
           }
-        },
-      );
+        }
+
+        // A file shorter than the judged rows is judged whole, still
+        // before its only batch is written.
+        if (rows < JUDGED_ROWS) {
+          judge();
+        }
+
+        if (batch.length > 0) {
+          await write();
+        }
+      });
     } catch (error) {
       if (error instanceof CsvError) {
         throw new TerminalJobError(
@@ -388,11 +375,10 @@ export class ImportCsvJobHandler extends JobHandler<PayloadOf<'import.csv'>> {
       });
 
     await Promise.all([
-      streamPipeline(
-        body,
-        parseFile(),
-        nameColumns,
-        async function* (records: AsyncIterable<ParsedRecord>) {
+      // The report's rows go through a pipeline of their own, which ends the
+      // report, or destroys it on an error so that the upload fails too.
+      readRows(body, (records) =>
+        streamPipeline(async function* () {
           // Rows wait here for their skus to be looked up together, so the
           // report keeps the file's order.
           let held: Held[] = [];
@@ -414,8 +400,7 @@ export class ImportCsvJobHandler extends JobHandler<PayloadOf<'import.csv'>> {
           }
 
           yield* await reportable(held);
-        },
-        report,
+        }, report),
       ),
       uploading,
     ]);
@@ -449,25 +434,20 @@ export class ImportCsvJobHandler extends JobHandler<PayloadOf<'import.csv'>> {
       unread = [];
     };
 
-    await streamPipeline(
-      body,
-      parseFile(),
-      nameColumns,
-      async (records: AsyncIterable<ParsedRecord>) => {
-        for await (const { record } of records) {
-          const parsed = csvRowSchema.safeParse(record);
+    await readRows(body, async (records) => {
+      for await (const { record } of records) {
+        const parsed = csvRowSchema.safeParse(record);
 
-          if (parsed.success && !seen.has(parsed.data.sku)) {
-            seen.add(parsed.data.sku);
-            unread.push(parsed.data.sku);
+        if (parsed.success && !seen.has(parsed.data.sku)) {
+          seen.add(parsed.data.sku);
+          unread.push(parsed.data.sku);
 
-            if (unread.length === LOOKUP_BATCH) {
-              await lookUp();
-            }
+          if (unread.length === LOOKUP_BATCH) {
+            await lookUp();
           }
         }
-      },
-    );
+      }
+    });
 
     if (unread.length > 0) {
       await lookUp();
