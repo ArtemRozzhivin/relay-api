@@ -2,6 +2,7 @@ import 'dotenv/config';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { PrismaModule } from '../../src/prisma/prisma.module.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
+import type { Prisma } from '../../src/generated/prisma/client.js';
 import { ProductsModule } from '../../src/products/products.module.js';
 import {
   ProductsService,
@@ -406,5 +407,32 @@ describe('the product upsert', () => {
         data: { imageError: 'a reason about nothing' },
       }),
     ).rejects.toThrow('Product_imageError_only_on_failure');
+  });
+
+  // Written again by the migration that made the statuses an enum: each still
+  // refuses a product with no conclusion what only a conclusion allows.
+  it.each<[string, Prisma.ProductUpdateManyMutationInput]>([
+    ['Product_enrichmentError_only_on_failure', { enrichmentError: 'why' }],
+    ['Product_category_when_ready', { category: 'home' }],
+    ['Product_tags_when_ready', { tags: ['blue'] }],
+  ])('keeps %s', async (constraint, data) => {
+    const userId = await store();
+    await products.upsertBatch(userId, [row('A-1')]);
+
+    await expect(
+      prisma.product.updateMany({ where: { userId }, data }),
+    ).rejects.toThrow(constraint);
+  });
+
+  // Past the client's types, as a hand-written statement could go.
+  it('refuses a status that is no conclusion', async () => {
+    const userId = await store();
+    await products.upsertBatch(userId, [row('A-1')]);
+
+    await expect(
+      prisma.$executeRaw`
+        UPDATE "Product" SET "imageStatus" = 'DONE', "imageSourceUrl" = 'https://x.test/a.png'
+        WHERE "userId" = ${userId}::uuid`,
+    ).rejects.toThrow('invalid input value for enum "Conclusion"');
   });
 });
