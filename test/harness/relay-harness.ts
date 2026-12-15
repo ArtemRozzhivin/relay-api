@@ -88,6 +88,8 @@ export interface ApiResponse<T = any> {
 /** A `job.updated` event, as a client receives it. */
 export interface JobEvent {
   id: string;
+  type: string;
+  pipelineId: string | null;
   status: string;
   progress?: unknown;
 }

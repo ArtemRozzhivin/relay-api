@@ -13,8 +13,9 @@ export abstract class AppError extends Error {
   abstract readonly kind: ErrorKind;
   abstract readonly code: string;
 
-  constructor(message: string) {
-    super(message);
+  /** @param options `cause`: what went wrong underneath, for the log only. */
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = new.target.name;
   }
 }
@@ -34,6 +35,18 @@ export class InvalidRefreshTokenError extends AppError {
 
   constructor() {
     super('Invalid refresh token');
+  }
+}
+
+// 403, not 401: the session is valid, and what failed is the proof a password
+// change asks for on top of it. A client reads 401 as an expired session, and
+// would refresh or sign out rather than say the password was wrong.
+export class WrongPasswordError extends AppError {
+  readonly kind = 'FORBIDDEN' as const;
+  readonly code = 'WRONG_PASSWORD';
+
+  constructor() {
+    super('The current password does not match');
   }
 }
 

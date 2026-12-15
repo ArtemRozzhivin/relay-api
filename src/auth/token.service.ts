@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { createHash, randomUUID } from 'node:crypto';
 import { PrismaService } from '../prisma/prisma.service.js';
+import type { Prisma } from '../generated/prisma/client.js';
 import type { ApiEnv } from '../config/env.schema.js';
 import { InvalidRefreshTokenError } from '../common/errors/app-error.js';
 
@@ -76,8 +77,18 @@ export class TokenService {
     };
   }
 
-  async revokeAllForUser(userId: string) {
-    await this.prisma.refreshToken.updateMany({
+  /**
+   * Ends every session of the account: its refresh tokens can renew nothing.
+   * Access tokens already issued work until they expire.
+   *
+   * @param client a transaction, for a caller whose own write must commit
+   * with the revocation or not at all.
+   */
+  async revokeAllForUser(
+    userId: string,
+    client: Prisma.TransactionClient = this.prisma,
+  ) {
+    await client.refreshToken.updateMany({
       where: { userId, revokedAt: null },
       data: { revokedAt: new Date() },
     });

@@ -8,6 +8,7 @@ import {
 import {
   LlmRateLimitError,
   LlmTimeoutError,
+  LlmUnavailableError,
   type LlmProvider,
   type LlmReply,
   type LlmRequest,
@@ -39,6 +40,42 @@ const retryAfterMs = (error: unknown) => {
   return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : undefined;
 };
 
+// The answers that are Anthropic's side, told to the job's owner. A 400, a
+// 404 or a 422 says Relay's request was wrong, Relay's bug, so it stays in the
+// worker's log only, as every other unexpected error does.
+const unavailable = (error: unknown) => {
+  if (error instanceof Anthropic.APIConnectionError) {
+    return new LlmUnavailableError('Relay could not reach its API', {
+      cause: error,
+    });
+  }
+
+  if (error instanceof Anthropic.RateLimitError) {
+    return new LlmUnavailableError(
+      "Relay's usage limit with it is reached (429)",
+      { cause: error },
+    );
+  }
+
+  if (
+    error instanceof Anthropic.AuthenticationError ||
+    error instanceof Anthropic.PermissionDeniedError
+  ) {
+    return new LlmUnavailableError(
+      `its API refused Relay's key (${error.status})`,
+      { cause: error },
+    );
+  }
+
+  if (error instanceof Anthropic.InternalServerError) {
+    return new LlmUnavailableError(`its API answered ${error.status}`, {
+      cause: error,
+    });
+  }
+
+  return undefined;
+};
+
 export interface ClaudeLlmOptions {
   /**
    * Required by the worker's configuration. Unset only in the API, which
@@ -67,9 +104,10 @@ const worstCaseOf = (sent: string[]) => ({
  *
  * @throws LlmRateLimitError on a 429 with a `Retry-After`.
  * @throws LlmTimeoutError when no reply came in time, with the most the
- * request could have cost. Anything else the API answers — a 429 without a
- * `Retry-After`, a 5xx, a key it refuses — is thrown as the SDK's error, which
- * fails the attempt.
+ * request could have cost.
+ * @throws LlmUnavailableError when the API is down, unreachable, refuses the
+ * key, or answers 429 with no `Retry-After` (a spent limit). Anything else it
+ * answers is thrown as the SDK's error: a request it calls wrong is Relay's.
  */
 export class ClaudeLlmProvider implements LlmProvider {
   readonly price: ModelPrice;
@@ -135,7 +173,11 @@ export class ClaudeLlmProvider implements LlmProvider {
 
       const waitMs = retryAfterMs(error);
 
-      throw waitMs === undefined ? error : new LlmRateLimitError(waitMs);
+      if (waitMs !== undefined) {
+        throw new LlmRateLimitError(waitMs);
+      }
+
+      throw unavailable(error) ?? error;
     }
 
     const text = message.content

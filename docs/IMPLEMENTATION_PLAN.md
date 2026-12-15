@@ -697,12 +697,13 @@ None blocks the deploy. Each one that changes the contract is mirrored in that g
   tests run on them. `TEST_JOB_TYPES`, off by default, decides whether `POST /jobs` takes them;
   off, they are in neither the API nor `/docs` (§2, §11).
 - [ ] **What the dashboard lacks**, worked around in its guide for now:
-  - `/auth/me`; refresh returns no user;
-  - `type` and `pipelineId` on `job.updated`;
-  - `GET /pipelines`, and a `pipelineId` filter on `/jobs`;
-  - product search and a total;
-  - password change and reset;
-  - a Claude outage that reaches its owner as more than "Internal error".
+  - `/auth/me`; refresh returns no user — done 2026-12-15;
+  - `type` and `pipelineId` on `job.updated` — done 2026-12-15;
+  - `GET /pipelines`, and a `pipelineId` filter on `/jobs` — done 2026-12-15;
+  - product search and a total — done 2026-12-15;
+  - password change and reset — the change done 2026-12-15; a reset needs email, which Relay
+    doesn't send yet;
+  - a Claude outage that reaches its owner as more than "Internal error" — done 2026-12-15.
 - [ ] **Sign-in through the dashboard's server.** If the dashboard signs users in from its own
   server, every user shares that server's address and its 10 logins a minute. Decide when the
   dashboard's host is: Caddy trusting that server's `X-Forwarded-For`, or the browser calling the
@@ -1130,12 +1131,12 @@ I.1 and I.2 need no Stripe account, so they come first while the owner sets one 
   _Done 2026-12-14 (B9's record). Locally: subscribe, cancel, end and a resend, all as specified.
   On the server, after PI's merge: the endpoint, its four settings, then subscribe and cancel._
   ```
-- [ ] **I.6 · The real model on the server** — D33's condition met: the Console limit set,
+- [x] **I.6 · The real model on the server** — D33's condition met: the Console limit set,
   `LLM_PROVIDER=claude`, the key and `AI_DAILY_BUDGET_USD` in the server's env, and one pipeline
   enriched there
   ```
-  _Compose passes the three from deploy/.env since 2026-12-14, the fake still the default. Waits
-  for the Console limit, then the server's .env._
+  _Done 2026-12-15. Compose passes the three from deploy/.env, the fake still the default. A
+  pipeline of 4 on the server, Sonnet 5.5: 811 tokens in, 218 out, $0.0038, 4.7 s, real tags._
   ```
 
 ### Done when

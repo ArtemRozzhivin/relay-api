@@ -12,7 +12,7 @@ export const userView = z
   })
   .strict();
 
-export const tokensView = z
+const tokensView = z
   .object({
     accessToken: z.string().describe('A JWT, for `Authorization: Bearer`'),
     refreshToken: z.string(),

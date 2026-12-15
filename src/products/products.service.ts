@@ -62,6 +62,11 @@ export interface ProductRow {
   imageUrl: string | null;
 }
 
+// Prisma sends `contains` to Postgres as ILIKE '%' || value || '%' and leaves
+// the value's own % and _ as wildcards: "50%" would find "500 ml". Escaped with
+// a backslash, ILIKE's default escape character, they match only themselves.
+const asLikeLiteral = (text: string) => text.replace(/[\\%_]/g, '\\$&');
+
 @Injectable()
 export class ProductsService {
   constructor(
@@ -75,20 +80,45 @@ export class ProductsService {
    * `(userId, sku)` index the import already matches on, so a page deep in a
    * 20 000-product catalog costs what the first one does.
    */
-  async findMany(userId: string, { limit, cursor }: ListProductsQuery) {
-    const rows = await this.prisma.product.findMany({
-      where: {
-        userId,
-        ...(cursor ? { sku: { gt: cursor.sku } } : {}),
-      },
-      orderBy: { sku: 'asc' },
-      take: limit + 1,
-    });
+  /**
+   * One page of the account's catalog, by sku, with how many products match
+   * in all. A catalog is bounded by its plan, at most a few thousand rows, so
+   * the count is one cheap query; the job list, unbounded, keeps none (D14).
+   *
+   * @param q found anywhere in the sku or the name, in any case. A `%` or `_`
+   * in it is that character, not a wildcard.
+   */
+  async findMany(userId: string, { q, limit, cursor }: ListProductsQuery) {
+    const search = q === undefined ? undefined : asLikeLiteral(q);
+    const matching: Prisma.ProductWhereInput = {
+      userId,
+      ...(search
+        ? {
+            OR: [
+              { sku: { contains: search, mode: 'insensitive' } },
+              { name: { contains: search, mode: 'insensitive' } },
+            ],
+          }
+        : {}),
+    };
+
+    const [rows, total] = await Promise.all([
+      this.prisma.product.findMany({
+        where: {
+          ...matching,
+          ...(cursor ? { sku: { gt: cursor.sku } } : {}),
+        },
+        orderBy: { sku: 'asc' },
+        take: limit + 1,
+      }),
+      this.prisma.product.count({ where: matching }),
+    ]);
 
     const page = toPage(rows, limit, (product) => ({ sku: product.sku }));
 
     return {
       ...page,
+      total,
       items: await Promise.all(
         page.items.map((product) => this.toView(product)),
       ),

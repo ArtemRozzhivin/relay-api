@@ -7,10 +7,13 @@ export const loginSchema = z
 
 export type LoginInput = z.infer<typeof loginSchema>;
 
+// What a new password must be, at registration and at a change alike.
+const newPassword = z.string().min(8);
+
 export const registerSchema = z
   .object({
     email: accountEmail(),
-    password: z.string().min(8),
+    password: newPassword,
   })
   .strict();
 
@@ -21,3 +24,13 @@ export const refreshSchema = z
   .strict();
 
 export type RefreshInput = z.infer<typeof refreshSchema>;
+
+export const changePasswordSchema = z
+  .object({
+    // Checked, not validated: whatever the account holds is what to match.
+    currentPassword: z.string().min(1),
+    newPassword,
+  })
+  .strict();
+
+export type ChangePasswordInput = z.infer<typeof changePasswordSchema>;

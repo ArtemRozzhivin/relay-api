@@ -55,8 +55,11 @@ describe('A7 · realtime delivery and reconciliation', () => {
     await sawStatus(seenA, 'QUEUED', 10_000);
 
     // The worker writes this one, so receiving it is the whole point of D8:
-    // it proves the Redis bridge carried it into the API process.
-    await sawStatus(seenA, 'RUNNING', 30_000);
+    // it proves the Redis bridge carried it into the API process, with what a
+    // client needs to place a job it has never fetched.
+    const running = await sawStatus(seenA, 'RUNNING', 30_000);
+
+    expect(running).toMatchObject({ type: 'MOCK', pipelineId: null });
 
     expect(seenB.filter((job) => job.id === jobId)).toHaveLength(0);
 

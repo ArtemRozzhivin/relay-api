@@ -159,6 +159,8 @@ model Pipeline {
   jobs Job[]
 
   @@unique([userId, idempotencyKey])
+  // GET /pipelines: an account's pipelines, newest first, by (createdAt, id).
+  @@index([userId, createdAt(sort: Desc), id(sort: Desc)])
 }
 
 enum ApiKeyScope {

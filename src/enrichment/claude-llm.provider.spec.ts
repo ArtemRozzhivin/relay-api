@@ -6,6 +6,7 @@ import { ENRICHMENT_INSTRUCTIONS, REPLY_SCHEMA } from './enrichment-prompt.js';
 import {
   LlmRateLimitError,
   LlmTimeoutError,
+  LlmUnavailableError,
   type LlmRequest,
 } from './llm-provider.js';
 import { CATEGORIES } from './taxonomy.js';
@@ -175,20 +176,67 @@ describe('ClaudeLlmProvider', () => {
   });
 
   // A spent monthly limit answers 429 with no time to come back.
-  it('fails the attempt on a 429 that names no wait', async () => {
+  it('fails the attempt on a 429 that names no wait, as a spent limit', async () => {
     const { provider } = providerAnswering(() => json(429, API_ERROR));
 
     const refused = await ask(provider).catch((error: unknown) => error);
 
-    expect(refused).toBeInstanceOf(Anthropic.RateLimitError);
-    expect(refused).not.toBeInstanceOf(LlmRateLimitError);
+    expect(refused).toBeInstanceOf(LlmUnavailableError);
+    expect(refused).toMatchObject({
+      message:
+        "The AI model is unavailable: Relay's usage limit with it is reached (429)",
+      cause: expect.any(Anthropic.RateLimitError),
+    });
   });
 
-  it('fails the attempt on a server error, without retrying it itself', async () => {
+  it('fails the attempt on a server error, in words for the owner, without retrying it itself', async () => {
     const { provider, sent } = providerAnswering(() => json(529, API_ERROR));
 
-    await expect(ask(provider)).rejects.toBeInstanceOf(Anthropic.APIError);
+    const failed = await ask(provider).catch((error: unknown) => error);
+
+    expect(failed).toBeInstanceOf(LlmUnavailableError);
+    expect(failed).toMatchObject({
+      message: 'The AI model is unavailable: its API answered 529',
+      cause: expect.any(Anthropic.InternalServerError),
+    });
     expect(sent).toHaveLength(1);
+  });
+
+  it.each([401, 403])(
+    'fails the attempt when the API refuses the key (%i)',
+    async (status) => {
+      const { provider } = providerAnswering(() => json(status, API_ERROR));
+
+      await expect(ask(provider)).rejects.toMatchObject({
+        message: `The AI model is unavailable: its API refused Relay's key (${status})`,
+      });
+    },
+  );
+
+  it('fails the attempt when the API cannot be reached', async () => {
+    const provider = new ClaudeLlmProvider({
+      apiKey: 'test-key',
+      model: 'claude-sonnet-5-5',
+      fetch: () => Promise.reject(new TypeError('fetch failed')),
+    });
+
+    const failed = await ask(provider).catch((error: unknown) => error);
+
+    expect(failed).toBeInstanceOf(LlmUnavailableError);
+    expect(failed).toMatchObject({
+      message: 'The AI model is unavailable: Relay could not reach its API',
+      cause: expect.any(Anthropic.APIConnectionError),
+    });
+  });
+
+  // A request the API calls wrong is Relay's mistake: no words for the owner.
+  it('leaves a 400 as the SDK threw it', async () => {
+    const { provider } = providerAnswering(() => json(400, API_ERROR));
+
+    const failed = await ask(provider).catch((error: unknown) => error);
+
+    expect(failed).toBeInstanceOf(Anthropic.BadRequestError);
+    expect(failed).not.toBeInstanceOf(LlmUnavailableError);
   });
 
   // The request may be answered, and billed, after the provider stopped

@@ -7,11 +7,7 @@ import request from 'supertest';
 import type { ZodType } from 'zod';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { failed, succeeded } from '../../src/docs/openapi-schemas.js';
-import {
-  signedInView,
-  tokensView,
-  userView,
-} from '../../src/auth/auth.responses.js';
+import { signedInView, userView } from '../../src/auth/auth.responses.js';
 import {
   apiKeyView,
   createdApiKeyView,
@@ -186,10 +182,15 @@ describe('the API reference', () => {
       .send({ refreshToken: signedIn.body.data.refreshToken })
       .expect(200);
 
-    answers(tokensView, renewed.body);
+    answers(signedInView, renewed.body);
 
     const auth = { Authorization: `Bearer ${renewed.body.data.accessToken}` };
     const userId = registered.body.data.id as string;
+
+    answers(
+      userView,
+      (await request(server).get('/auth/me').set(auth).expect(200)).body,
+    );
 
     const made = await request(server)
       .post('/api-keys')

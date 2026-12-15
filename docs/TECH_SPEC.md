@@ -372,6 +372,10 @@ what is about all of them.
 | `createdAt` | `timestamptz(3)` | |
 | `finishedAt` | `timestamptz(3)?` | **DB** `CHECK ((status = 'RUNNING') = (finishedAt IS NULL))`, as on `Job` |
 
+Index `(userId, createdAt DESC, id DESC)`: `GET /pipelines`'s order, so a page is a range of an
+index, as the job list's is (D14). A status filter reads the same index; an account's pipelines
+are few next to its jobs.
+
 ### 4.10 `ApiKey` — phase F
 
 A credential a seller's own system uses instead of a login (§6.3f). The secret is shown once, when
@@ -491,18 +495,21 @@ is echoed in the `X-Request-Id` response header and is the same value stored on
 |---|---|---|---|---|
 | `POST` | `/auth/register` | — | `201` / `409` | argon2id hash. The email is lower-cased, so `409 EMAIL_ALREADY_REGISTERED` for an address taken in any case |
 | `POST` | `/auth/login` | — | `200` | Access + refresh pair |
-| `POST` | `/auth/refresh` | refresh token | `200` | Rotation: presented token revoked, new pair issued |
+| `POST` | `/auth/refresh` | refresh token | `200` | Rotation: presented token revoked, new pair issued. Answered as login is, with the user beside the pair |
+| `GET` | `/auth/me` | access (a session only) | `200` | The signed-in user, read from the database: a role changed since login shows here before the token carries it. `403 API_KEY_NOT_ALLOWED` for a key |
+| `POST` | `/auth/password` | access (a session only) | `200` / `400` / `403` | `{ currentPassword, newPassword }`, the new one held to register's rule. `403 WRONG_PASSWORD` when the current one doesn't match, and nothing changes: 403, not 401, since the session is valid and a client reads 401 as an expired one. Otherwise the hash is replaced and every refresh token revoked, in one transaction, and the caller is answered with a new session, as login answers. The write is conditional on the hash just checked, so of two changes racing from one password, one wins and the other is answered `403` |
 | `POST` | `/auth/logout` | access | `204` | Revokes every refresh token of the account the access token names: every session, on every device. An access token already issued works until it expires (15 min). Idempotent — with nothing left to revoke, nothing changes |
 | `POST` | `/jobs` | access | **`202`** / `400` / `422` / `429` | Persist + enqueue. `400 IDEMPOTENCY_KEY_RESERVED` for a key beginning `pipeline:`, which the server keeps for a pipeline's own jobs (§7.2). `422 IDEMPOTENCY_KEY_REUSED` when the key was first used with a different body; `422 UPLOAD_NOT_FOUND` when an `import.csv` names a key that is not the caller's or was never uploaded; `429 TOO_MANY_UNFINISHED_JOBS` when the caller already has 3 `import.csv`, 50 `image.process` or 10 `ai.enrich` jobs queued or running, a pipeline's batches still holding their place not counted — a replay is answered as one all the same (D32). See §6.3 |
 | `GET` | `/jobs/:id` | access | `200` | 404 for a job you don't own — never 403 |
 | `GET` | `/jobs/:id/error-report` | access | `200` / `404` | `{ url, expiresAt }`: a link, signed on each call and valid for 5 minutes, that downloads a succeeded import's error report. `404 JOB_NOT_FOUND` for a job you don't own; `404 ERROR_REPORT_NOT_FOUND` when it has not succeeded, every row was valid, or the report has expired. See §6.3b |
-| `GET` | `/jobs` | access | `200` | Newest first. Filter `?status=`, `?type=`; `?limit=` (1–100, default 20) and `?cursor=` from the previous page. Returns `{ items, nextCursor }`, `nextCursor` `null` on the last page. No `total`, no `offset` (D14) |
+| `GET` | `/jobs` | access | `200` | Newest first. Filter `?status=`, `?type=`, `?pipelineId=` (one pipeline's jobs; another account's reads as none); `?limit=` (1–100, default 20) and `?cursor=` from the previous page. Returns `{ items, nextCursor }`, `nextCursor` `null` on the last page. No `total`, no `offset` (D14) |
 | `GET` | `/jobs/dead-letters` | access | `200` | The caller's dead letters, oldest-dead first, matching `POST /jobs/retry`'s filter — `?type=`, `?errorCode=`, `?deadLetteredFrom=`, `?deadLetteredTo=`, none required — in the order a re-drive with the same filter takes them. The re-drive skips a type at its cap, and later dead letters take its places (D32). Paged like `/jobs`: `?limit=` (1–100), `?cursor=` → `{ items, nextCursor }`. Send an offset's `+` as `%2B`: a query string reads `+` as a space, and the instant is refused. A scroll is not a snapshot; to page through a fixed set, set `deadLetteredTo` a few seconds in the past. See D11 |
-| `GET` | `/products` | access | `200` | The caller's catalog in `sku` order, paged like `/jobs`: `?limit=`, `?cursor=` → `{ items, nextCursor }` (D14). Each product carries `image` (§6.3c) and `enrichment` (§6.3d) |
+| `GET` | `/products` | access | `200` | The caller's catalog in `sku` order, paged like `/jobs`: `?limit=`, `?cursor=` → `{ items, nextCursor, total }` (D14). `?q=` (1–100 characters, trimmed) finds products whose sku or name holds it, in any case; `%`, `_` and `\` in it match only themselves. `total` counts what matches, on every page: unlike a job list, a catalog is bounded by its plan, so the count is one cheap query. Each product carries `image` (§6.3c) and `enrichment` (§6.3d) |
 | `POST` | `/jobs/:id/retry` | access | `202` / `409` / `429` | Re-drive a `DEAD_LETTERED` job. It resumes from its checkpoint; `?from=start` discards it and does the work again from the beginning. `409 JOB_NOT_DEAD_LETTERED` for any other; `429 TOO_MANY_UNFINISHED_JOBS` past the same caps as a submit (D32). Phase 6. See D6b, D26 |
 | `POST` | `/jobs/retry` | access | `202` | Re-drive the caller's dead letters matching `{ type?, errorCode?, deadLetteredFrom?, deadLetteredTo? }` — at least one required — a bounded batch (`limit`, default 500, max 1000) per call. Returns `{ redriven, remaining }`; call again until `remaining` is 0, with `deadLetteredTo` set so jobs that die again meanwhile are not picked up again. `dryRun: true` counts and changes nothing. Every job resumes from its checkpoint — there is no bulk `from=start`; restart one with `POST /jobs/:id/retry?from=start`. An `import.csv` whose upload has expired (7 days, §13.4) dead-letters again at once, `TERMINAL_FAILURE`. `import.csv`, `image.process` and `ai.enrich` come back only as far as the caller's caps have room (D32); the rest stay in `remaining`. Read a batch before sending it with `GET /jobs/dead-letters`. See D11 |
 | `POST` | `/jobs/:id/cancel` | access | `202` / `409` | `202`: `CANCELLED` if it had not started; still `RUNNING` with `cancelRequested` if a handler has it; still `QUEUED` with `cancelRequested` if its effect has already committed — it will end `SUCCEEDED`, since a charge that went through cannot be undone by saying so (§5.2); or **already** `CANCELLED`, so a retried cancel gets the first answer again. `409 JOB_ALREADY_FINISHED` if it had succeeded or been dead-lettered — the cancel changed nothing, the same way a re-drive of a job that is not dead-lettered is a `409`. `409 JOB_NOT_CANCELLABLE` for a pipeline's `pipeline.finalize`, which is what finishes the pipeline (§6.3e) |
 | `POST` | `/pipelines` | access | **`202`** / `400` / `422` / `429` | An import that goes on to enrich and image the products it imported, then sums them up. `{ key }`, an upload as `import.csv` takes it, and an `Idempotency-Key`. The same `400`, `422`s and `429` as `POST /jobs` for an `import.csv`, a replay included; `429 TOO_MANY_RUNNING_PIPELINES` while another of the caller's pipelines is running (D32). See §6.3e |
+| `GET` | `/pipelines` | access | `200` | The caller's pipelines, newest first, each as `GET /pipelines/:id` answers it. Filter `?status=`; paged like `/jobs` (`?limit=`, `?cursor=` → `{ items, nextCursor }`). A page is described in two queries whatever its size: the import jobs by their keys, and one count of the page's jobs by pipeline, type and status |
 | `GET` | `/pipelines/:id` | access | `200` | Its status, how many of its jobs of each type are in each status, and the summary once finished. 404 for a pipeline you don't own. See §6.3e |
 | `POST` | `/api-keys` | session | **`201`** / `403` / `429` | `{ name, scopes }` → the key's view with `key`, the secret, which is in this response and nowhere else. `403 API_KEYS_DISABLED` while the operator has keys turned off; `429 TOO_MANY_API_KEYS` when the caller already has as many switched-on keys as its plan allows, one on Free and five on Pro (BILLING_SPEC B5). See §6.3f |
 | `GET` | `/api-keys` | session | `200` | The caller's keys, newest first, revoked ones included; never the secret or its hash |
@@ -878,7 +885,13 @@ model first. Its tokens are the API's `usage`, priced at the model's list price.
 nothing: a 429 with a `Retry-After` becomes the queue's pause above, and anything else — a 429
 without one, which is a spent monthly limit, a 5xx, a request still unanswered after 60 s, a
 refused key — fails the attempt. The unanswered one is `LlmTimeoutError`, carrying the most it
-could have cost, which the handler records before the attempt fails. Changing the instructions raises the version in a product's
+could have cost, which the handler records before the attempt fails. The rest of those are
+`LlmUnavailableError`, whose message names only a status: "The AI model is unavailable: its API
+answered 529", "… Relay could not reach its API", "… its API refused Relay's key (401)", "… Relay's
+usage limit with it is reached (429)". The handler passes both on as a `RetryableJobError`, so the
+owner reads why rather than "Internal error"; the SDK's error is its `cause`, which the worker's log
+prints after it. A 400, a 404 or a 422 says Relay's request was wrong, Relay's bug: it stays the
+SDK's error, hidden from the owner like any other. Changing the instructions raises the version in a product's
 enrichment hash, so every product is asked again; it was raised once, to 2, for these.
 `npm run test:live` asks the real model about three products, then runs a pipeline of 24 through
 the API and a worker told to use it, and checks each product's category and each batch's cost.
@@ -1694,7 +1707,11 @@ Two mechanics that are easy to get wrong:
 
 | Event | Payload |
 |---|---|
-| `job.updated` | `{ id, status, attempts, result?, error?, progress?, cancelRequested?, updatedAt }` |
+| `job.updated` | `{ id, type, pipelineId, status, attempts, result?, error?, progress?, cancelRequested?, updatedAt }` |
+
+`type` and `pipelineId` are always sent, `pipelineId` `null` outside a pipeline: a pipeline's
+batches are created silently, so a client's first word of one is often this event, and with them
+it can file the job under its pipeline without fetching it first.
 
 One event, fired on every status transition **and on a progress report**. Separate
 `job.succeeded` / `job.failed` events are not worth the client-side branching when `status`
@@ -2383,6 +2400,7 @@ Limits are per route: a caller refused on one still reaches the others.
 | `POST /auth/login` | address | 10 a minute | Each guess costs an Argon2 hash |
 | `POST /auth/register` | address | 5 an hour | Each account brings limits of its own, so this bounds how many fresh sets one address mints |
 | `POST /auth/refresh` | address | 60 a minute | The database work of one address replaying stale tokens |
+| `POST /auth/password` | account | 10 an hour | Each attempt costs an Argon2 verify. A stolen access token lives 15 minutes; this bounds its guesses at the password it would need to lock the owner out |
 | `POST /jobs` | account | 60 a minute | Each accepted job is worker time; many images go in one `image.process` batch |
 | `POST /jobs/:id/retry` | account | 60 a minute | A re-drive runs a job again, as a submit does — and a job that always fails could otherwise be re-driven without end |
 | `POST /jobs/retry` | account | 10 a minute | Each call re-drives up to 1000 dead letters |
@@ -3163,6 +3181,11 @@ locally: products **6.3 ms** by offset, a sequential scan and a sort of all 20 0
 **0.019 ms** by cursor, an index range of 20; jobs **1.9 ms plus a 1.9 ms count** against
 **0.029 ms**. Both grow with depth by offset and stay flat by cursor.
 
+**Products carry a `total` all the same (2026-12-15).** A store holds at most its plan's products,
+5 000 on Pro, so the count is bounded where a job list's is not. Measured over a full store of
+5 000, locally: the count **0.54 ms**, a search's count **2.3 ms** (a scan of the account's rows
+through two `ILIKE`s), and a search's first page **0.55 ms**. The page still comes by cursor.
+
 The cursor carries the **values**, not a reference to a row. Prisma's own cursor names a row and
 skips it with `OFFSET 1`, so once that row leaves the filter — paging `?status=QUEUED` past a job
 that has since started — it skips a real row instead. Carrying the values through JavaScript is
@@ -3423,6 +3446,12 @@ A spec line that survives contact with code should be **edited, not defended**.
 | 2026-10-28 | §9.2 — `job.updated` carries `progress`, and progress emits are throttled to one per job per 500 ms with the last one always sent. The window governs the database write too: one clock, one staleness window, and it also bounds the write amplification a client could ask for with `steps: 100`. A12b registered for both halves. |
 | 2026-10-28 | §5, §6.2, §9.2, D22 — `CANCELLED` and `cancelRequested` added, with `POST /jobs/:id/cancel`. The API may finish only a `QUEUED` job; a `RUNNING` one is finished by the worker when its handler stops at a boundary. The worker checks the flag before claiming, so a cancel never strands a job and a retry never re-runs a cancelled handler. A cancel of a job that already succeeded or was dead-lettered is `409 JOB_ALREADY_FINISHED`; only an already-cancelled job answers `202`. §4.3's `progress` row corrected to `<=`. |
 | 2026-10-28 | §6.2, §14, D11 — **decided**: `POST /jobs/retry` re-drives dead letters by type, error code and dead-letter window, one bounded batch per call, writing outbox rows in the same transaction so the relay publishes them. A5c registered. The dead-letter error codes are one list the worker's writes are checked against at compile time. |
+| 2026-12-15 | §6.3d, §7.7 — a model outage reaches the owner in words. A 5xx, no connection, a refused key, a 429 with no `Retry-After` and a timeout had all been "Internal error"; each is now `LlmUnavailableError` or `LlmTimeoutError`, passed on as a `RetryableJobError` naming only a status. A 400 stays hidden: it is Relay's bug. An error can carry a `cause`, and `describeError` prints it after the error's own words. A22 checks the message on the dead-lettered batch. |
+| 2026-12-15 | §6.2, §15.2 — `POST /auth/password`, a password change while signed in. It ends every session of the account but the one it answers with, since a password changed because it leaked must not leave the leak signed in. A wrong current password is `403 WRONG_PASSWORD`, not 401, which a client reads as an expired session. A reset by email is not in it: Relay sends no email yet. |
+| 2026-12-15 | §6.2, D14 — `GET /products?q=`, and a `total`. A search in the sku or the name, in any case, and how many match on every page. Prisma's `contains` leaves `%` and `_` as LIKE wildcards ("50%" found "500 ml"), so the search escapes them, and the backslash that escapes them. No index for it: a store holds at most its plan's 5 000 products. |
+| 2026-12-15 | §4.9, §6.2 — `GET /pipelines`, and `?pipelineId=` on `GET /jobs`. The dashboard had no way to list past runs, or a run's jobs, without a pipeline's id and one request per job. The list pages as `/jobs` does, on a new `Pipeline (userId, createdAt DESC, id DESC)` index, and describes a page in two queries rather than two per pipeline. |
+| 2026-12-15 | §9.2 — `job.updated` carries `type` and `pipelineId`, always, `pipelineId` `null` outside a pipeline. A client first hears of a pipeline's batch from this event, and could only invalidate every list it held; now it can place the job. A7 checks both on an event the worker published. |
+| 2026-12-15 | §6.2 — `GET /auth/me` back, and the user in the refresh answer. Removed on 2026-11-04 as unneeded; the dashboard needs both: a reload holds only a refresh token, and an account page wants `createdAt` and a role read now rather than from the token. |
 | 2026-12-14 | D33 — the server can take the real model (PI, I.6). `deploy/compose.yml` reads `LLM_PROVIDER` from `deploy/.env`, the fake when unset, and passes `ANTHROPIC_API_KEY` and `AI_DAILY_BUDGET_USD` to the worker alone. I.5 done on the server the same day: its webhook endpoint and four settings, then a subscription paid with 4242 and cancelled in the Portal ([BILLING_SPEC](BILLING_SPEC.md) B9). |
 | 2026-12-14 | §14 A29 — timed at the queue, not the claim. CI failed it twice, by 108 and 111 ms: the first claim after a worker starts pays its cold start, about 40 ms on a laptop and over 100 on CI, and `startedAt` carried it into the first gap. BullMQ's `processedOn`, stamped as the limiter lets a job go, held 1 002–1 005 ms apart in every local run. |
 | 2026-12-14 | §6.2, §6.3d — the review's three questions, answered (PI). A checkout lists the account's subscriptions from Stripe before the lock and refuses one Stripe already holds as Pro, though the webhook has not brought it in. A customer Stripe no longer has, as after the sandbox's test data is deleted, is forgotten with the subscription Relay held of it; checkout makes one in its place under an idempotency key of its own, and the Portal answers `409 NO_SUBSCRIPTION`. A model request that timed out records the most it could have cost, so the day's budget counts it (BILLING_SPEC B6). |

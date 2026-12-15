@@ -13,11 +13,12 @@ import { uploadPrefix } from '../../storage/object-keys.js';
 import { lockAccount } from '../../prisma/account-lock.js';
 import { outboxEntry } from '../delivery/job-queue.js';
 import { pipelineKey } from '../engine/pipeline-keys.js';
-import type { StartPipelineInput } from '../jobs.schema.js';
+import type { ListPipelinesQuery, StartPipelineInput } from '../jobs.schema.js';
 import { JobsService } from './jobs.service.js';
 import { requestHash } from './request-hash.js';
 import { assertUnderCap } from './unfinished-caps.js';
 import { isUniqueViolation } from '../../prisma/unique-violation.js';
+import { toPage } from '../../common/pagination/cursor.js';
 
 interface StartArgs {
   userId: string;
@@ -110,7 +111,7 @@ export class PipelinesService {
           throw new IdempotencyKeyReusedError();
         }
 
-        return { pipeline: await this.describe(existing), replayed: true };
+        return { pipeline: await this.describeOne(existing), replayed: true };
       }
 
       throw error;
@@ -120,7 +121,7 @@ export class PipelinesService {
 
     // Read before the enqueue, so the answer is what this request committed,
     // as a submit's is, whatever a worker does with the import meanwhile.
-    const started = await this.describe(pipeline);
+    const started = await this.describeOne(pipeline);
 
     await this.jobs.publishNow(job, outboxId, correlationId);
 
@@ -140,7 +141,43 @@ export class PipelinesService {
       throw new PipelineNotFoundError();
     }
 
-    return this.describe(pipeline);
+    return this.describeOne(pipeline);
+  }
+
+  /**
+   * The account's pipelines, newest first, one page per call, each as
+   * {@link findOne} answers it. Paged as `GET /jobs` is (D14): a cursor of
+   * the last item's (createdAt, id), and no total.
+   */
+  async findMany(
+    userId: string,
+    { status, limit, cursor }: ListPipelinesQuery,
+  ) {
+    const rows = await this.prisma.pipeline.findMany({
+      where: {
+        userId,
+        ...(status ? { status } : {}),
+        // Strictly after the cursor in (createdAt, id) order; the id breaks
+        // ties, which a millisecond clock makes common.
+        ...(cursor
+          ? {
+              OR: [
+                { createdAt: { lt: cursor.createdAt } },
+                { createdAt: cursor.createdAt, id: { lt: cursor.id } },
+              ],
+            }
+          : {}),
+      },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: limit + 1,
+    });
+
+    const page = toPage(rows, limit, (pipeline) => ({
+      createdAt: pipeline.createdAt.toISOString(),
+      id: pipeline.id,
+    }));
+
+    return { ...page, items: await this.describe(userId, page.items) };
   }
 
   // As submit() checks an import's upload, and lets a replay through once the
@@ -173,36 +210,70 @@ export class PipelinesService {
   // outcomes, which a re-drive leaves behind, and would read as a contradiction
   // of the statuses beside them. Nor is the fan-out's moment, which the status
   // already says all a client needs of.
-  private async describe({
-    requestHash: _requestHash,
-    pendingChildren: _pendingChildren,
-    failedChildren: _failedChildren,
-    fannedOutAt: _fannedOutAt,
-    ...pipeline
-  }: Pipeline) {
-    const [importJob, counted] = await Promise.all([
-      this.prisma.job.findUniqueOrThrow({
+  private async describeOne(pipeline: Pipeline) {
+    const [described] = await this.describe(pipeline.userId, [pipeline]);
+
+    return described!;
+  }
+
+  // Two queries for any number of pipelines, not two each: a page of a
+  // hundred would otherwise be two hundred round trips.
+  private async describe(userId: string, pipelines: Pipeline[]) {
+    if (pipelines.length === 0) {
+      return [];
+    }
+
+    const ids = pipelines.map(({ id }) => id);
+    const [importJobs, counted] = await Promise.all([
+      this.prisma.job.findMany({
         where: {
-          userId_idempotencyKey: {
-            userId: pipeline.userId,
-            idempotencyKey: pipelineKey(pipeline.id, 'import'),
-          },
+          userId,
+          idempotencyKey: { in: ids.map((id) => pipelineKey(id, 'import')) },
         },
-        select: { id: true },
+        select: { id: true, idempotencyKey: true },
       }),
       this.prisma.job.groupBy({
-        by: ['type', 'status'],
-        where: { pipelineId: pipeline.id },
+        by: ['pipelineId', 'type', 'status'],
+        where: { pipelineId: { in: ids } },
         _count: { _all: true },
       }),
     ]);
 
-    const jobs: Record<string, Partial<Record<JobStatus, number>>> = {};
+    const importJobIds = new Map(
+      importJobs.map(({ id, idempotencyKey }) => [idempotencyKey, id]),
+    );
+    const jobs = new Map<
+      string,
+      Record<string, Partial<Record<JobStatus, number>>>
+    >();
 
-    for (const { type, status, _count } of counted) {
-      jobs[type] = { ...jobs[type], [status]: _count._all };
+    for (const { pipelineId, type, status, _count } of counted) {
+      const byType = jobs.get(pipelineId!) ?? {};
+
+      byType[type] = { ...byType[type], [status]: _count._all };
+      jobs.set(pipelineId!, byType);
     }
 
-    return { ...pipeline, importJobId: importJob.id, jobs };
+    return pipelines.map(
+      ({
+        requestHash: _requestHash,
+        pendingChildren: _pendingChildren,
+        failedChildren: _failedChildren,
+        fannedOutAt: _fannedOutAt,
+        ...pipeline
+      }) => {
+        const importJobId = importJobIds.get(
+          pipelineKey(pipeline.id, 'import'),
+        );
+
+        // Written in the transaction that wrote the pipeline, so missing
+        // means the data is broken, not that the pipeline is young.
+        if (importJobId === undefined) {
+          throw new Error(`Pipeline ${pipeline.id} has no import job`);
+        }
+
+        return { ...pipeline, importJobId, jobs: jobs.get(pipeline.id) ?? {} };
+      },
+    );
   }
 }

@@ -509,13 +509,14 @@ export class JobsService {
    */
   async findMany(
     userId: string,
-    { status, type, limit, cursor }: ListJobsQuery,
+    { status, type, pipelineId, limit, cursor }: ListJobsQuery,
   ) {
     const rows = await this.prisma.job.findMany({
       where: {
         userId,
         ...(status ? { status } : {}),
         ...(type ? { type } : {}),
+        ...(pipelineId ? { pipelineId } : {}),
         // Strictly after the cursor in (createdAt, id) order — the id breaks
         // ties, which a millisecond clock makes common.
         ...(cursor

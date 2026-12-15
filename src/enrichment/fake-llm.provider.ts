@@ -3,6 +3,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { CATEGORIES } from './taxonomy.js';
 import {
   LlmRateLimitError,
+  LlmUnavailableError,
   type EnrichmentInput,
   type LlmProvider,
   type LlmRequest,
@@ -71,9 +72,7 @@ export class FakeLlmProvider implements LlmProvider {
 
   async enrich(request: LlmRequest) {
     if (this.holding(request, 'down').length > 0) {
-      throw new Error(
-        'The language model is unavailable: 503 Service Unavailable',
-      );
+      throw new LlmUnavailableError('its API answered 503');
     }
 
     const busy = this.holding(request, 'busy')
