@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
-import { PrismaService } from '../../../prisma/prisma.service.js';
 import { TerminalJobError } from '../../../common/errors/app-error.js';
 import { JobHandler } from '../../engine/job-handler.js';
+import { JobTransitionService } from '../../engine/job-transition.service.js';
 import type { JobContext } from '../../engine/job-context.js';
 import { pipelineKey } from '../../engine/pipeline-keys.js';
 import {
@@ -18,7 +18,7 @@ export class PipelineFinalizeJobHandler extends JobHandler<
 
   protected readonly payloadSchema = pipelineFinalizePayloadSchema;
 
-  constructor(private readonly prisma: PrismaService) {
+  constructor(private readonly transitions: JobTransitionService) {
     super();
   }
 
@@ -26,19 +26,16 @@ export class PipelineFinalizeJobHandler extends JobHandler<
     context: JobContext,
     { pipelineId }: PayloadOf<'pipeline.finalize'>,
   ) {
-    // Scoped to the job's owner, like every read a handler makes.
-    const pipeline = await this.prisma.pipeline.findFirst({
-      where: { id: pipelineId, userId: context.userId },
-    });
+    const found = await this.transitions.pipelineToFinish(
+      context.userId,
+      pipelineId,
+    );
 
-    if (!pipeline) {
+    if (!found) {
       throw new TerminalJobError(`Pipeline ${pipelineId} does not exist`);
     }
 
-    const jobs = await this.prisma.job.findMany({
-      where: { pipelineId, type: { not: this.type } },
-      select: { idempotencyKey: true, type: true, status: true, result: true },
-    });
+    const { pipeline, jobs } = found;
 
     const importKey = pipelineKey(pipelineId, 'import');
     const importJob = jobs.find((job) => job.idempotencyKey === importKey);
@@ -49,12 +46,11 @@ export class PipelineFinalizeJobHandler extends JobHandler<
     );
     const summary = summarize(importJob, jobs);
 
-    // Once: a second delivery of this job, or a retry after a crash past this
-    // write, finds the pipeline finished and leaves it as the first one wrote.
-    const [finished] = await this.prisma.pipeline.updateManyAndReturn({
-      where: { id: pipelineId, status: 'RUNNING' },
-      data: { status, summary, finishedAt: new Date() },
-    });
+    const finished = await this.transitions.finishPipeline(
+      pipelineId,
+      status,
+      summary,
+    );
 
     if (!finished) {
       context.log('found its pipeline already finished; changed nothing');

@@ -981,7 +981,9 @@ publishes (A24).
 **`pipeline.finalize`** is a job type no client submits: it is in `JobType`, so it needs a
 handler to build, and not in the submit union, so `POST /jobs` refuses it. It reads the
 pipeline's jobs, then writes the pipeline's `status`, `summary` and `finishedAt` in one update
-conditional on the status still being `RUNNING`, so a second delivery changes nothing. Its owner
+conditional on the status still being `RUNNING`, so a second delivery changes nothing. The read
+and the write are `JobTransitionService`'s, beside the counter's, so one service writes the
+`Pipeline` row; the handler only sums it up, and is given no `PrismaService`. Its owner
 cannot cancel it (`409 JOB_NOT_CANCELLABLE`): nothing would write a second, and the pipeline would
 stay `RUNNING`. _Built in E.3, with the counter._
 
@@ -1837,7 +1839,7 @@ JobDeliveryModule  (imported by BOTH roots: the job queues, with no processor)
 
 JobCoreModule  (imported by BOTH roots: the domain, with no queue and no transport)
 ├── imports RedisModule, StorageModule, ProductsModule, OutboundModule, EnrichmentModule
-├── JobTransitionService    (every guarded status transition, §7.3)
+├── JobTransitionService    (every guarded status transition, §7.3, a pipeline's included)
 ├── JobHandlerRegistry      (resolves Job.type → handler; refuses to construct if a
 │                            submittable type has none, so a gap fails at boot)
 ├── JobContextFactory       (the context a handler runs with: progress, checkpoints, stop)
@@ -3452,6 +3454,7 @@ A spec line that survives contact with code should be **edited, not defended**.
 | 2026-10-28 | §9.2 — `job.updated` carries `progress`, and progress emits are throttled to one per job per 500 ms with the last one always sent. The window governs the database write too: one clock, one staleness window, and it also bounds the write amplification a client could ask for with `steps: 100`. A12b registered for both halves. |
 | 2026-10-28 | §5, §6.2, §9.2, D22 — `CANCELLED` and `cancelRequested` added, with `POST /jobs/:id/cancel`. The API may finish only a `QUEUED` job; a `RUNNING` one is finished by the worker when its handler stops at a boundary. The worker checks the flag before claiming, so a cancel never strands a job and a retry never re-runs a cancelled handler. A cancel of a job that already succeeded or was dead-lettered is `409 JOB_ALREADY_FINISHED`; only an already-cancelled job answers `202`. §4.3's `progress` row corrected to `<=`. |
 | 2026-10-28 | §6.2, §14, D11 — **decided**: `POST /jobs/retry` re-drives dead letters by type, error code and dead-letter window, one bounded batch per call, writing outbox rows in the same transaction so the relay publishes them. A5c registered. The dead-letter error codes are one list the worker's writes are checked against at compile time. |
+| 2026-12-15 | §6.3e, §10.1 — one owner of the `Pipeline` row. The finalize's read and its once-only write of the final status move from the handler to `JobTransitionService` (`pipelineToFinish`, `finishPipeline`), beside the counter's writes; the handler keeps the summing up, and no handler is given `PrismaService` now. No behaviour changes. Parked by the review of 2026-11-24. |
 | 2026-12-15 | §10.1 — one accept flow for a submit and a pipeline. The direct enqueue (§4.5) is `JobPublisher`, which both services inject, so `PipelinesService` no longer injects `JobsService`. The upload check is `isOwnUpload` beside the upload keys, and the replay check `assertSameRequest` beside `requestHash`, each written once. No behaviour changes. Parked by the review of 2026-11-24. |
 | 2026-12-15 | §8.4, §10.1 — `JobDeliveryModule`: the job queues and `JobQueues`, built from `QUEUES`, imported by both roots. The list had been kept in five places (`QUEUES`, `JobQueues`' constructor, and each root's `registerQueue` and providers). Parked by the review of 2026-11-24. |
 | 2026-12-15 | §6.3d, §7.7 — a model outage reaches the owner in words. A 5xx, no connection, a refused key, a 429 with no `Retry-After` and a timeout had all been "Internal error"; each is now `LlmUnavailableError` or `LlmTimeoutError`, passed on as a `RetryableJobError` naming only a status. A 400 stays hidden: it is Relay's bug. An error can carry a `cause`, and `describeError` prints it after the error's own words. A22 checks the message on the dead-lettered batch. |

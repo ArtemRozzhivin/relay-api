@@ -2,7 +2,10 @@ import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import type { Job, Pipeline } from '../../generated/prisma/client.js';
-import type { JobStatus } from '../../generated/prisma/enums.js';
+import type {
+  JobStatus,
+  PipelineStatus,
+} from '../../generated/prisma/enums.js';
 import {
   PROCESSED_PATH,
   toStoredProgress,
@@ -171,6 +174,49 @@ export class JobTransitionService {
         data: outboxEntry(finalize, pipeline.correlationId),
       });
     }
+  }
+
+  /**
+   * A pipeline and its jobs, as its finalize reads them to sum it up (§6.3e):
+   * scoped to the finalize's owner, and without the finalize itself.
+   *
+   * @returns `null` when the pipeline does not exist or is another account's.
+   */
+  async pipelineToFinish(userId: string, pipelineId: string) {
+    const pipeline = await this.prisma.pipeline.findFirst({
+      where: { id: pipelineId, userId },
+    });
+
+    if (!pipeline) {
+      return null;
+    }
+
+    const jobs = await this.prisma.job.findMany({
+      where: { pipelineId, type: { not: 'pipeline.finalize' } },
+      select: { idempotencyKey: true, type: true, status: true, result: true },
+    });
+
+    return { pipeline, jobs };
+  }
+
+  /**
+   * Writes a running pipeline's final status and summary. Once: a second
+   * delivery of its finalize, or a retry after a crash past this write, finds
+   * the pipeline finished and leaves it as the first one wrote.
+   *
+   * @returns the pipeline as written, or `null` when it had already finished.
+   */
+  async finishPipeline(
+    pipelineId: string,
+    status: Exclude<PipelineStatus, 'RUNNING'>,
+    summary: Prisma.InputJsonObject,
+  ) {
+    const [finished] = await this.prisma.pipeline.updateManyAndReturn({
+      where: { id: pipelineId, status: 'RUNNING' },
+      data: { status, summary, finishedAt: new Date() },
+    });
+
+    return finished ?? null;
   }
 
   claim(jobId: string) {
