@@ -1,4 +1,4 @@
-import { Body, Controller, HttpCode, Post } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Post } from '@nestjs/common';
 import { hours, minutes } from '@nestjs/throttler';
 import { AuthService } from './auth.service.js';
 import {
@@ -21,7 +21,7 @@ import {
 } from '@nestjs/swagger';
 import { HttpStatus } from '@nestjs/common';
 import { ApiData } from '../docs/openapi-schemas.js';
-import { signedInView, tokensView, userView } from './auth.responses.js';
+import { signedInView, userView } from './auth.responses.js';
 
 @ApiTags('Sessions')
 @Controller('auth')
@@ -63,13 +63,29 @@ export class AuthController {
   @RateLimit(60, minutes(1))
   @Public()
   @ApiOperation({ summary: 'Renew a session; the token sent is spent' })
-  @ApiData(HttpStatus.OK, tokensView, 'A new session and renewal token')
+  @ApiData(
+    HttpStatus.OK,
+    signedInView,
+    'A new session and renewal token, and the user, as login answers',
+  )
   @Post('/refresh')
   @HttpCode(200)
   async refresh(@Body({ schema: refreshSchema }) body: RefreshInput) {
     const result = await this.authService.refresh(body.refreshToken);
 
     return result;
+  }
+
+  @ApiOperation({ summary: 'The signed-in account' })
+  @ApiBearerAuth('session')
+  @ApiData(
+    HttpStatus.OK,
+    userView,
+    'Read now, not from the token: a role changed since login shows here at once',
+  )
+  @Get('/me')
+  me(@CurrentUser() user: AuthenticatedUser) {
+    return this.authService.me(user.id);
   }
 
   @ApiOperation({ summary: "End every one of the account's sessions" })

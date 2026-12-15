@@ -81,12 +81,20 @@ export class AuthService {
     }
   }
 
+  /**
+   * Spends a refresh token for a new session, answered as login answers: the
+   * user beside the pair, so a client that reloads with only a stored refresh
+   * token learns who it is signed in as without another request.
+   *
+   * @throws {InvalidCredentialsError} for a token that is unknown, spent or
+   * revoked, or whose account no longer exists.
+   */
   async refresh(rawRefreshToken: string) {
     const result = await this.tokenService.rotateRefreshToken(rawRefreshToken);
 
     const user = await this.dbService.user.findUnique({
       where: { id: result.userId },
-      select: { id: true, email: true, role: true },
+      select: USER_VIEW,
     });
 
     if (!user) {
@@ -97,9 +105,30 @@ export class AuthService {
     const accessToken = await this.jwtService.signAsync(payload);
 
     return {
+      user,
       accessToken,
       refreshToken: result.refreshToken,
     };
+  }
+
+  /**
+   * The account a session belongs to, read now rather than from the token: a
+   * role changed since login shows here at once, while the token carries the
+   * old one until it is renewed.
+   *
+   * @throws {InvalidCredentialsError} when the account no longer exists.
+   */
+  async me(userId: string) {
+    const user = await this.dbService.user.findUnique({
+      where: { id: userId },
+      select: USER_VIEW,
+    });
+
+    if (!user) {
+      throw new InvalidCredentialsError();
+    }
+
+    return user;
   }
 
   async logout(userId: string) {
