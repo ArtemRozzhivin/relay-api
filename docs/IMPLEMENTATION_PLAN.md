@@ -700,7 +700,7 @@ None blocks the deploy. Each one that changes the contract is mirrored in that g
   - `/auth/me`; refresh returns no user — done 2026-12-15;
   - `type` and `pipelineId` on `job.updated` — done 2026-12-15;
   - `GET /pipelines`, and a `pipelineId` filter on `/jobs` — done 2026-12-15;
-  - product search and a total;
+  - product search and a total — done 2026-12-15;
   - password change and reset;
   - a Claude outage that reaches its owner as more than "Internal error".
 - [ ] **Sign-in through the dashboard's server.** If the dashboard signs users in from its own
