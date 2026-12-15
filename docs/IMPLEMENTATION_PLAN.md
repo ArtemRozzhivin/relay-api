@@ -1180,4 +1180,5 @@ pass. Listed so they are not lost; R.5 did the small ones.
   done 2026-12-15
 - [ ] **A14's eleven claims.** Twice on 2026-11-25 the import was claimed 11 times in a second
   with one queue delivery in Redis, then passed seven runs in a row on a clean database. Not
-  explained; look again if CI shows it
+  explained; look again if CI shows it. Checked 2026-12-15: none of the last 60 CI runs failed on
+  it
