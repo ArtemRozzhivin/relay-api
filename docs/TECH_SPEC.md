@@ -1695,7 +1695,11 @@ Two mechanics that are easy to get wrong:
 
 | Event | Payload |
 |---|---|
-| `job.updated` | `{ id, status, attempts, result?, error?, progress?, cancelRequested?, updatedAt }` |
+| `job.updated` | `{ id, type, pipelineId, status, attempts, result?, error?, progress?, cancelRequested?, updatedAt }` |
+
+`type` and `pipelineId` are always sent, `pipelineId` `null` outside a pipeline: a pipeline's
+batches are created silently, so a client's first word of one is often this event, and with them
+it can file the job under its pipeline without fetching it first.
 
 One event, fired on every status transition **and on a progress report**. Separate
 `job.succeeded` / `job.failed` events are not worth the client-side branching when `status`
@@ -3424,6 +3428,7 @@ A spec line that survives contact with code should be **edited, not defended**.
 | 2026-10-28 | §9.2 — `job.updated` carries `progress`, and progress emits are throttled to one per job per 500 ms with the last one always sent. The window governs the database write too: one clock, one staleness window, and it also bounds the write amplification a client could ask for with `steps: 100`. A12b registered for both halves. |
 | 2026-10-28 | §5, §6.2, §9.2, D22 — `CANCELLED` and `cancelRequested` added, with `POST /jobs/:id/cancel`. The API may finish only a `QUEUED` job; a `RUNNING` one is finished by the worker when its handler stops at a boundary. The worker checks the flag before claiming, so a cancel never strands a job and a retry never re-runs a cancelled handler. A cancel of a job that already succeeded or was dead-lettered is `409 JOB_ALREADY_FINISHED`; only an already-cancelled job answers `202`. §4.3's `progress` row corrected to `<=`. |
 | 2026-10-28 | §6.2, §14, D11 — **decided**: `POST /jobs/retry` re-drives dead letters by type, error code and dead-letter window, one bounded batch per call, writing outbox rows in the same transaction so the relay publishes them. A5c registered. The dead-letter error codes are one list the worker's writes are checked against at compile time. |
+| 2026-12-15 | §9.2 — `job.updated` carries `type` and `pipelineId`, always, `pipelineId` `null` outside a pipeline. A client first hears of a pipeline's batch from this event, and could only invalidate every list it held; now it can place the job. A7 checks both on an event the worker published. |
 | 2026-12-15 | §6.2 — `GET /auth/me` back, and the user in the refresh answer. Removed on 2026-11-04 as unneeded; the dashboard needs both: a reload holds only a refresh token, and an account page wants `createdAt` and a role read now rather than from the token. |
 | 2026-12-14 | D33 — the server can take the real model (PI, I.6). `deploy/compose.yml` reads `LLM_PROVIDER` from `deploy/.env`, the fake when unset, and passes `ANTHROPIC_API_KEY` and `AI_DAILY_BUDGET_USD` to the worker alone. I.5 done on the server the same day: its webhook endpoint and four settings, then a subscription paid with 4242 and cancelled in the Portal ([BILLING_SPEC](BILLING_SPEC.md) B9). |
 | 2026-12-14 | §14 A29 — timed at the queue, not the claim. CI failed it twice, by 108 and 111 ms: the first claim after a worker starts pays its cold start, about 40 ms on a laptop and over 100 on CI, and `startedAt` carried it into the first gap. BullMQ's `processedOn`, stamped as the limiter lets a job go, held 1 002–1 005 ms apart in every local run. |
