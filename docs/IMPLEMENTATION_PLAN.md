@@ -1124,15 +1124,19 @@ I.1 and I.2 need no Stripe account, so they come first while the owner sets one 
   _Done 2026-12-11. A sync that fails every attempt is not redelivered by Stripe, which had its 200:
   the owner resends it from Stripe's dashboard, or the customer's next event syncs the account._
   ```
-- [ ] **I.5 · Live in test mode** — the B9 run by hand with the Stripe CLI, then the server's
+- [x] **I.5 · Live in test mode** — the B9 run by hand with the Stripe CLI, then the server's
   webhook endpoint and env (B11)
   ```
-  _Local half done 2026-12-14 (B9's record): subscribe, cancel, end and a resend, all as specified.
-  The server half waits for PI's review and merge: its endpoint, then its .env._
+  _Done 2026-12-14 (B9's record). Locally: subscribe, cancel, end and a resend, all as specified.
+  On the server, after PI's merge: the endpoint, its four settings, then subscribe and cancel._
   ```
 - [ ] **I.6 · The real model on the server** — D33's condition met: the Console limit set,
   `LLM_PROVIDER=claude`, the key and `AI_DAILY_BUDGET_USD` in the server's env, and one pipeline
   enriched there
+  ```
+  _Compose passes the three from deploy/.env since 2026-12-14, the fake still the default. Waits
+  for the Console limit, then the server's .env._
+  ```
 
 ### Done when
 

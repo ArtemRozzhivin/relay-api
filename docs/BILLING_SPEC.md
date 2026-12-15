@@ -296,6 +296,14 @@ Run on 2026-12-14 against the owner's sandbox, a local API and worker:
   stayed on and two were switched off, none revoked.
 - **Twice.** `stripe events resend` of the deletion: `200`, no second row, no second sync.
 
+On the server the same day, after PI's merge: an event destination for
+`https://relay-jobs.duckdns.org/billing/webhook` (the account's own events, snapshot payloads, the
+six types), its signing secret and the other three settings in `deploy/.env`. An unsigned request
+then answered `400` where it had answered `503`. A new account paid with 4242 and was Pro, renewing
+on 14 January 2027; cancelled in the Portal, it stayed Pro with `cancelAtPeriodEnd: true`. The
+endpoint has its own signing secret: the one `stripe listen` prints verifies only what the CLI
+forwards.
+
 Learned on the way: a Portal link expires within minutes, so the dashboard asks for one on the click
 and goes straight to it. A Checkout link lasts a day. The Stripe CLI may log in to the live account
 first: `stripe switch` picks the sandbox, and without a terminal `stripe login` finishes with
