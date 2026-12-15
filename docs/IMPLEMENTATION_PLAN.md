@@ -1165,9 +1165,10 @@ pass. Listed so they are not lost; R.5 did the small ones.
 - [x] **`JobsProcessor.run()` split by outcome.** About 250 lines, one `catch` holding the
   cancellation, the shutdown hand-back, the rate limit and the failure. Private methods that each
   return the attempt's outcome — done 2026-12-15
-- [ ] **Shared test setup.** Some 15 specs copy a register-and-clean-up wrapper, and three the
+- [x] **Shared test setup.** Some 15 specs copy a register-and-clean-up wrapper, and three the
   upload of a CSV through a slip. A tracked-accounts helper and `uploadCsv` in `test/support`,
-  which would also delete the accounts the harness creates — it deletes none today
+  which would also delete the accounts the harness creates — it deletes none today — done
+  2026-12-15
 - [x] **The product status columns as an enum.** `imageStatus` and `enrichmentStatus` are text with
   a `CHECK`, every other status a Prisma enum. The code now types them as `Conclusion`; the enum
   is a migration — done 2026-12-15, `20261215120000_product_conclusion_enum`

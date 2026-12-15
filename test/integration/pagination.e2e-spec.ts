@@ -4,8 +4,8 @@ import type { INestApplication } from '@nestjs/common';
 import type { Server } from 'node:http';
 import request from 'supertest';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
-import { registerAndLogin, startApp } from '../support/http.js';
-import { deleteUsers, seedJob } from '../support/db.js';
+import { startApp, trackedAccounts } from '../support/http.js';
+import { seedJob } from '../support/db.js';
 
 // What a cursor has to get right that an offset does not: every row exactly
 // once, however the list changes while a client is part-way through it (D14).
@@ -13,15 +13,7 @@ describe('cursor pagination', () => {
   let app: INestApplication;
   let server: Server;
   let prisma: PrismaService;
-  const users: string[] = [];
-
-  const register = async (label: string) => {
-    const account = await registerAndLogin(server, `page-${label}`);
-
-    users.push(account.userId);
-
-    return account;
-  };
+  const { register, deleteAll } = trackedAccounts('page', () => server);
 
   const get = (token: string, path: string) =>
     request(server).get(path).set('Authorization', `Bearer ${token}`);
@@ -75,7 +67,7 @@ describe('cursor pagination', () => {
   });
 
   afterAll(async () => {
-    await deleteUsers(prisma, users);
+    await deleteAll(prisma);
     await app.close();
   });
 

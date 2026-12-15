@@ -7,8 +7,8 @@ import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { JobTransitionService } from '../../src/jobs/engine/job-transition.service.js';
 import type { JobStatus } from '../../src/generated/prisma/enums.js';
 import type { DeadLetterCode } from '../../src/jobs/engine/job-error-codes.js';
-import { registerAndLogin, startApp } from '../support/http.js';
-import { deleteUsers, seedJob } from '../support/db.js';
+import { startApp, trackedAccounts } from '../support/http.js';
+import { seedJob } from '../support/db.js';
 
 // Each filter becomes part of a WHERE clause over many rows at once, and one
 // of them is a Prisma JSON-path filter — the kind that compiles and then
@@ -18,15 +18,7 @@ describe('bulk re-drive', () => {
   let app: INestApplication;
   let server: Server;
   let prisma: PrismaService;
-  const users: string[] = [];
-
-  const tenant = async (label: string) => {
-    const account = await registerAndLogin(server, `bulk-${label}`);
-
-    users.push(account.userId);
-
-    return account;
-  };
+  const { register: tenant, deleteAll } = trackedAccounts('bulk', () => server);
 
   // Rows are written directly: what is under test is which rows the filter
   // selects, not how a job comes to die.
@@ -69,7 +61,7 @@ describe('bulk re-drive', () => {
   });
 
   afterAll(async () => {
-    await deleteUsers(prisma, users);
+    await deleteAll(prisma);
     await app.close();
   });
 

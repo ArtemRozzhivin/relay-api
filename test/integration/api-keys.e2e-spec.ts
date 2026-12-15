@@ -5,8 +5,8 @@ import type { INestApplication } from '@nestjs/common';
 import type { Server } from 'node:http';
 import request from 'supertest';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
-import { logIn, registerAndLogin, startApp } from '../support/http.js';
-import { deleteUsers, putOnPlan } from '../support/db.js';
+import { logIn, startApp, trackedAccounts } from '../support/http.js';
+import { putOnPlan } from '../support/db.js';
 import { EntitlementsService } from '../../src/billing/entitlements.service.js';
 import { PLAN_LIMITS } from '../../src/billing/plans.js';
 import type { Plan } from '../../src/generated/prisma/enums.js';
@@ -17,15 +17,7 @@ describe('API keys over HTTP', () => {
   let app: INestApplication;
   let server: Server;
   let prisma: PrismaService;
-  const users: string[] = [];
-
-  const register = async (label: string) => {
-    const account = await registerAndLogin(server, `keys-${label}`);
-
-    users.push(account.userId);
-
-    return account;
-  };
+  const { register, deleteAll } = trackedAccounts('keys', () => server);
 
   const make = (
     token: string,
@@ -50,7 +42,7 @@ describe('API keys over HTTP', () => {
   });
 
   afterAll(async () => {
-    await deleteUsers(prisma, users);
+    await deleteAll(prisma);
     await app.close();
   });
 

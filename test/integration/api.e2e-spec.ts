@@ -7,8 +7,7 @@ import { Readable } from 'node:stream';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { StorageService } from '../../src/storage/storage.service.js';
 import { errorReportKey } from '../../src/storage/object-keys.js';
-import { registerAndLogin, startApp } from '../support/http.js';
-import { deleteUsers } from '../support/db.js';
+import { startApp, trackedAccounts } from '../support/http.js';
 
 // The in-process tier: the real app, the real database, no worker. It covers the
 // request contract — validation, authentication, tenant scoping — which the
@@ -16,16 +15,11 @@ import { deleteUsers } from '../support/db.js';
 describe('the job API contract', () => {
   let app: INestApplication;
   let server: Server;
-  const users: string[] = [];
-
   // Most cases need only the token.
-  const register = async (label: string) => {
-    const { token, userId } = await registerAndLogin(server, `int-${label}`);
+  const accounts = trackedAccounts('int', () => server);
 
-    users.push(userId);
-
-    return token;
-  };
+  const register = async (label: string) =>
+    (await accounts.register(label)).token;
 
   const submit = (token: string, key = `int-${Math.random()}`) =>
     request(server)
@@ -39,7 +33,7 @@ describe('the job API contract', () => {
   });
 
   afterAll(async () => {
-    await deleteUsers(app.get(PrismaService), users);
+    await accounts.deleteAll(app.get(PrismaService));
     await app.close();
   });
 

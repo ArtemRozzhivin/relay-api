@@ -7,8 +7,8 @@ import request from 'supertest';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import type { JobStatus } from '../../src/generated/prisma/enums.js';
 import type { DeadLetterCode } from '../../src/jobs/engine/job-error-codes.js';
-import { registerAndLogin, startApp } from '../support/http.js';
-import { deleteUsers, seedJob } from '../support/db.js';
+import { startApp, trackedAccounts } from '../support/http.js';
+import { seedJob } from '../support/db.js';
 
 // The list is read to decide what to re-drive, so it has to show what a
 // re-drive with the same filter would take, in the order it would take it.
@@ -16,15 +16,7 @@ describe('GET /jobs/dead-letters', () => {
   let app: INestApplication;
   let server: Server;
   let prisma: PrismaService;
-  const users: string[] = [];
-
-  const tenant = async (label: string) => {
-    const account = await registerAndLogin(server, `dead-${label}`);
-
-    users.push(account.userId);
-
-    return account;
-  };
+  const { register: tenant, deleteAll } = trackedAccounts('dead', () => server);
 
   // Rows are written directly: what is under test is which rows the list
   // shows, not how a job comes to die.
@@ -105,7 +97,7 @@ describe('GET /jobs/dead-letters', () => {
   });
 
   afterAll(async () => {
-    await deleteUsers(prisma, users);
+    await deleteAll(prisma);
     await app.close();
   });
 

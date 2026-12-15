@@ -1,3 +1,5 @@
+import type { Server } from 'node:http';
+import request from 'supertest';
 import type { UploadSlip } from '../../src/storage/storage.service.js';
 
 /**
@@ -22,4 +24,32 @@ export const postUploadForm = (
   form.append('file', new Blob([body], { type: 'text/csv' }));
 
   return fetch(slip.url, { method: 'POST', body: form });
+};
+
+/**
+ * Uploads a file through the API the way a client does — a slip, then the
+ * file straight to S3 — and returns the key a job or a pipeline then names.
+ * The header alone unless `csv` says otherwise: enough for a route that only
+ * checks the file is there.
+ *
+ * @throws when the API gives no slip, or S3 refuses the file.
+ */
+export const uploadCsv = async (
+  server: Server,
+  token: string,
+  csv = 'sku,name,price,currency\n',
+) => {
+  const { body } = await request(server)
+    .post('/uploads')
+    .set('Authorization', `Bearer ${token}`)
+    .expect(200);
+  const sent = await postUploadForm(body.data, csv);
+
+  if (sent.status !== 204) {
+    throw new Error(
+      `S3 refused the upload: ${sent.status} ${await sent.text()}`,
+    );
+  }
+
+  return body.data.key as string;
 };
