@@ -301,6 +301,10 @@ docker compose exec backup backup.sh  # a backup now; one runs every night at 03
 Backups go to the bucket under `backups/`, and `restore.sh latest` reads the newest back into an
 empty database ([`deploy/backup/`](deploy/backup)).
 
+A setting changed in `deploy/.env` applies on `docker compose up -d --wait`, which recreates the
+containers it reaches. The server runs the fake model until that file sets `LLM_PROVIDER=claude`,
+`ANTHROPIC_API_KEY` and `AI_DAILY_BUDGET_USD`; set the Console's spend limit on the key first.
+
 To try the same setup on a laptop first, with images built here, `localhost` and placeholder
 secrets:
 
