@@ -1162,9 +1162,9 @@ pass. Listed so they are not lost; R.5 did the small ones.
 - [x] **One list of queues.** It is kept in five places: `QUEUES`, `JobQueues`, and
   `BullModule.registerQueue` and the providers in both root modules. A `JobDeliveryModule` built
   from `QUEUES`, imported by both roots — done 2026-12-15
-- [ ] **`JobsProcessor.run()` split by outcome.** About 250 lines, one `catch` holding the
+- [x] **`JobsProcessor.run()` split by outcome.** About 250 lines, one `catch` holding the
   cancellation, the shutdown hand-back, the rate limit and the failure. Private methods that each
-  return the attempt's outcome
+  return the attempt's outcome — done 2026-12-15
 - [ ] **Shared test setup.** Some 15 specs copy a register-and-clean-up wrapper, and three the
   upload of a CSV through a slip. A tracked-accounts helper and `uploadCsv` in `test/support`,
   which would also delete the accounts the harness creates — it deletes none today
