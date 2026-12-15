@@ -37,6 +37,18 @@ export class InvalidRefreshTokenError extends AppError {
   }
 }
 
+// 403, not 401: the session is valid, and what failed is the proof a password
+// change asks for on top of it. A client reads 401 as an expired session, and
+// would refresh or sign out rather than say the password was wrong.
+export class WrongPasswordError extends AppError {
+  readonly kind = 'FORBIDDEN' as const;
+  readonly code = 'WRONG_PASSWORD';
+
+  constructor() {
+    super('The current password does not match');
+  }
+}
+
 export class EmailAlreadyRegisteredError extends AppError {
   readonly kind = 'CONFLICT' as const;
   readonly code = 'EMAIL_ALREADY_REGISTERED';

@@ -3,10 +3,15 @@ import { PrismaService } from '../prisma/prisma.service.js';
 import { PasswordService } from './password.service.js';
 import { JwtService } from '@nestjs/jwt';
 import { TokenService } from './token.service.js';
-import { LoginInput, RegisterInput } from './auth.schema.js';
+import type {
+  ChangePasswordInput,
+  LoginInput,
+  RegisterInput,
+} from './auth.schema.js';
 import {
   EmailAlreadyRegisteredError,
   InvalidCredentialsError,
+  WrongPasswordError,
 } from '../common/errors/app-error.js';
 import { isUniqueViolation } from '../prisma/unique-violation.js';
 import type { Prisma } from '../generated/prisma/client.js';
@@ -129,6 +134,75 @@ export class AuthService {
     }
 
     return user;
+  }
+
+  /**
+   * Replaces the account's password once the current one is proved, and ends
+   * every session it had, on every device: a password changed because it
+   * leaked must not leave the leak signed in. The caller is answered with a
+   * session of its own, as login answers, so the device that changed it stays
+   * signed in.
+   *
+   * Written only if the password is still the one just checked: of two
+   * changes racing from the same current password, one wins and the other is
+   * told its password no longer matches, rather than both reporting success
+   * and the later one silently undoing the first.
+   *
+   * @throws {WrongPasswordError} when `currentPassword` doesn't match, or no
+   * longer does.
+   * @throws {InvalidCredentialsError} when the account no longer exists.
+   */
+  async changePassword(
+    userId: string,
+    { currentPassword, newPassword }: ChangePasswordInput,
+  ) {
+    const account = await this.dbService.user.findUnique({
+      where: { id: userId },
+      select: { passwordHash: true },
+    });
+
+    if (!account) {
+      throw new InvalidCredentialsError();
+    }
+
+    if (
+      !(await this.passwordService.verify(
+        currentPassword,
+        account.passwordHash,
+      ))
+    ) {
+      throw new WrongPasswordError();
+    }
+
+    // Hashed before the transaction: Argon2 takes tens of milliseconds, which
+    // a transaction would hold a connection through.
+    const passwordHash = await this.passwordService.hash(newPassword);
+
+    const user = await this.dbService.$transaction(async (tx) => {
+      const { count } = await tx.user.updateMany({
+        where: { id: userId, passwordHash: account.passwordHash },
+        data: { passwordHash },
+      });
+
+      if (count === 0) {
+        throw new WrongPasswordError();
+      }
+
+      await this.tokenService.revokeAllForUser(userId, tx);
+
+      return tx.user.findUniqueOrThrow({
+        where: { id: userId },
+        select: USER_VIEW,
+      });
+    });
+
+    const payload = { sub: user.id, email: user.email, role: user.role };
+
+    return {
+      user,
+      accessToken: await this.jwtService.signAsync(payload),
+      refreshToken: await this.tokenService.issueRefreshToken(user.id),
+    };
   }
 
   async logout(userId: string) {

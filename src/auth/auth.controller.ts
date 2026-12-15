@@ -2,9 +2,11 @@ import { Body, Controller, Get, HttpCode, Post } from '@nestjs/common';
 import { hours, minutes } from '@nestjs/throttler';
 import { AuthService } from './auth.service.js';
 import {
+  changePasswordSchema,
   loginSchema,
   registerSchema,
   refreshSchema,
+  type ChangePasswordInput,
   type RegisterInput,
   type LoginInput,
   type RefreshInput,
@@ -86,6 +88,30 @@ export class AuthController {
   @Get('/me')
   me(@CurrentUser() user: AuthenticatedUser) {
     return this.authService.me(user.id);
+  }
+
+  // Each attempt costs an Argon2 verify, and a right one a hash as well. A
+  // stolen access token lives 15 minutes: this bounds its guesses at the
+  // password it would need to lock the owner out.
+  @RateLimit(10, hours(1))
+  @ApiOperation({
+    summary: 'Change the password; every session ends but a new one',
+    description:
+      '403 `WRONG_PASSWORD` when `currentPassword` does not match, and nothing changes. Otherwise every refresh token of the account is revoked, on every device, and this client gets a new session. Access tokens already issued work until they expire (15 minutes)',
+  })
+  @ApiBearerAuth('session')
+  @ApiData(
+    HttpStatus.OK,
+    signedInView,
+    'A new session for this client, as login answers',
+  )
+  @Post('/password')
+  @HttpCode(200)
+  changePassword(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body({ schema: changePasswordSchema }) body: ChangePasswordInput,
+  ) {
+    return this.authService.changePassword(user.id, body);
   }
 
   @ApiOperation({ summary: "End every one of the account's sessions" })

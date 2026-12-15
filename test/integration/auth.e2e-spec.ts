@@ -161,3 +161,157 @@ describe('a session’s account', () => {
     expect(body.error.code).toBe('API_KEY_NOT_ALLOWED');
   });
 });
+
+describe('changing the password', () => {
+  let app: INestApplication;
+  let server: Server;
+  let prisma: PrismaService;
+  const users: string[] = [];
+  const password = 'password123';
+
+  beforeAll(async () => {
+    ({ app, server } = await startApp());
+    prisma = app.get(PrismaService);
+  });
+
+  afterAll(async () => {
+    await deleteUsers(prisma, users);
+    await app.close();
+  });
+
+  const logIn = (email: string, withPassword: string) =>
+    request(server).post('/auth/login').send({ email, password: withPassword });
+
+  const signUp = async () => {
+    const email = `auth-password-${randomUUID()}@example.com`;
+    const { body: registered } = await request(server)
+      .post('/auth/register')
+      .send({ email, password })
+      .expect(201);
+
+    users.push(registered.data.id);
+
+    const { body } = await logIn(email, password).expect(200);
+
+    return {
+      email,
+      userId: registered.data.id as string,
+      accessToken: body.data.accessToken as string,
+      refreshToken: body.data.refreshToken as string,
+    };
+  };
+
+  const change = (accessToken: string, body: object) =>
+    request(server)
+      .post('/auth/password')
+      .set('Authorization', `Bearer ${accessToken}`)
+      .send(body);
+
+  const renew = (refreshToken: string) =>
+    request(server).post('/auth/refresh').send({ refreshToken });
+
+  it('takes the new password from then on, and keeps this client signed in', async () => {
+    const session = await signUp();
+
+    const { body } = await change(session.accessToken, {
+      currentPassword: password,
+      newPassword: 'a-new-password',
+    }).expect(200);
+
+    expect(body.data.user).toMatchObject({
+      id: session.userId,
+      email: session.email,
+    });
+    await request(server)
+      .get('/auth/me')
+      .set('Authorization', `Bearer ${body.data.accessToken}`)
+      .expect(200);
+    await renew(body.data.refreshToken).expect(200);
+
+    const refused = await logIn(session.email, password).expect(401);
+
+    expect(refused.body.error.code).toBe('INVALID_CREDENTIALS');
+    await logIn(session.email, 'a-new-password').expect(200);
+  });
+
+  // A password changed because it leaked must not leave the leak signed in.
+  it('ends every other session, on every device', async () => {
+    const session = await signUp();
+    const elsewhere = (await logIn(session.email, password).expect(200)).body
+      .data.refreshToken as string;
+
+    await change(session.accessToken, {
+      currentPassword: password,
+      newPassword: 'a-new-password',
+    }).expect(200);
+
+    for (const refreshToken of [elsewhere, session.refreshToken]) {
+      const { body } = await renew(refreshToken).expect(401);
+
+      expect(body.error.code).toBe('INVALID_REFRESH_TOKEN');
+    }
+  });
+
+  it('changes nothing for a wrong current password, and answers 403, not 401', async () => {
+    const session = await signUp();
+
+    const { body } = await change(session.accessToken, {
+      currentPassword: 'not-the-password',
+      newPassword: 'a-new-password',
+    }).expect(403);
+
+    expect(body.error.code).toBe('WRONG_PASSWORD');
+    await logIn(session.email, password).expect(200);
+    await renew(session.refreshToken).expect(200);
+  });
+
+  it('holds a new password to the register rule, and is a session’s alone', async () => {
+    const session = await signUp();
+
+    await change(session.accessToken, {
+      currentPassword: password,
+      newPassword: 'short',
+    }).expect(400);
+    await change(session.accessToken, { newPassword: 'a-new-password' }).expect(
+      400,
+    );
+    await request(server)
+      .post('/auth/password')
+      .send({ currentPassword: password, newPassword: 'a-new-password' })
+      .expect(401);
+
+    const { body: made } = await request(server)
+      .post('/api-keys')
+      .set('Authorization', `Bearer ${session.accessToken}`)
+      .send({ name: 'Script', scopes: ['read', 'write'] })
+      .expect(201);
+    const { body } = await change(made.data.key, {
+      currentPassword: password,
+      newPassword: 'a-new-password',
+    }).expect(403);
+
+    expect(body.error.code).toBe('API_KEY_NOT_ALLOWED');
+    await logIn(session.email, password).expect(200);
+  });
+
+  // Both read the old password before either writes; the write that finds it
+  // already replaced is refused, so one new password holds and one answer
+  // says so.
+  it('lets one of two racing changes win, and tells the other', async () => {
+    const session = await signUp();
+
+    const answers = await Promise.all(
+      ['first-new-password', 'second-new-password'].map((newPassword) =>
+        change(session.accessToken, { currentPassword: password, newPassword }),
+      ),
+    );
+
+    expect(answers.map(({ status }) => status).sort()).toEqual([200, 403]);
+
+    const won = answers[0]!.status === 200 ? 'first' : 'second';
+    const lost = won === 'first' ? 'second' : 'first';
+
+    await logIn(session.email, `${won}-new-password`).expect(200);
+    await logIn(session.email, `${lost}-new-password`).expect(401);
+  });
+});
