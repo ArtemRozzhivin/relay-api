@@ -1158,9 +1158,9 @@ pass. Listed so they are not lost; R.5 did the small ones.
 - [ ] **One owner of the `Pipeline` row.** The finalize handler is the only handler given
   `PrismaService`, and writes the pipeline's final status itself while `JobTransitionService` writes
   its counter. Move the finalize read and write beside `leavePipeline`
-- [ ] **One list of queues.** It is kept in five places: `QUEUES`, `JobQueues`, and
+- [x] **One list of queues.** It is kept in five places: `QUEUES`, `JobQueues`, and
   `BullModule.registerQueue` and the providers in both root modules. A `JobDeliveryModule` built
-  from `QUEUES`, imported by both roots
+  from `QUEUES`, imported by both roots — done 2026-12-15
 - [ ] **`JobsProcessor.run()` split by outcome.** About 250 lines, one `catch` holding the
   cancellation, the shutdown hand-back, the rate limit and the failure. Private methods that each
   return the attempt's outcome

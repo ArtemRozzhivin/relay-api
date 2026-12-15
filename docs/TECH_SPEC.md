@@ -1564,7 +1564,7 @@ rides along so the worker's logs join the submitting request's logs (§12.1).
 | Concurrency | `relay-jobs`: `5` per worker process (`WORKER_CONCURRENCY`); `relay-ai`: `2` (`AI_WORKER_CONCURRENCY`) |
 | Rate limit | `relay-ai` only: `AI_QUEUE_LIMIT_MAX` jobs start per `AI_QUEUE_LIMIT_DURATION_MS`, 20 a minute by default. Kept in Redis for the whole queue, so more workers do not raise it |
 | Instances | 1 in dev; ≥2 in the load test, to prove no double-processing |
-| Registration | `BullModule.registerQueue` for both queues **+** a `WorkerHost` class per queue — in the worker root only |
+| Registration | `JobDeliveryModule` registers every queue of `QUEUES`, in both roots; a `WorkerHost` class per queue is in the worker root only |
 
 Processor shape is BullMQ v6 / `@nestjs/bullmq` v12:
 
@@ -1796,10 +1796,10 @@ AppModule  (bootstrap: NestFactory.create)
 ├── AuthModule              → AuthController, AuthService, TokenService, PasswordService
 ├── JobsModule              → JobsController, JobsService, OutboxRelayService,
 │                             PipelinesController, PipelinesService (§6.3e),
-│                             QueueMetrics, JobQueues (§12.3)
+│                             QueueMetrics (§12.3)
 │    ├── imports JobCoreModule, StorageModule
 │    ├── imports ScheduleModule.forRoot()                            // the relay's tick
-│    └── imports BullModule.registerQueue relay-jobs, relay-ai       // PRODUCER ONLY
+│    └── imports JobDeliveryModule                                   // PRODUCER ONLY
 ├── EventsModule            → EventsGateway (+ the bridge subscriber, D8)
 ├── HealthModule            → Terminus: Postgres + Redis
 ├── UploadsModule           → UploadsController, UploadsService (signs upload slips)
@@ -1819,15 +1819,20 @@ WorkerModule  (bootstrap: NestFactory.createApplicationContext)
 ├── MetricsModule.forRoot('worker'), JobMetrics, DatabasePoolMetrics
 │                           (served on METRICS_PORT when set, §12.3)
 ├── JobCoreModule
-├── BullModule.registerQueue relay-jobs, relay-ai, relay-billing     // CONSUMER
+├── JobDeliveryModule                                               // CONSUMER
+├── BullModule.registerQueue relay-billing
 ├── JobsProcessor           (WorkerHost, relay-jobs)
 ├── AiJobsProcessor         (WorkerHost, relay-ai: a limiter and low concurrency, §8.4)
 ├── BillingProcessor, BillingSyncService
 │                           (relay-billing: syncs the account a Stripe event names,
 │                            BILLING_SPEC B4.4)
-├── JobQueues               (both queues by name, for whatever reads an entry: §8.1)
 ├── StrandedJobSweeper      (finishes jobs the queue stopped delivering, §7.6)
 └── ImageFolderSweeper      (deletes image folders no product uses, §6.3c)
+
+JobDeliveryModule  (imported by BOTH roots: the job queues, with no processor)
+├── BullModule.registerQueue, one per name in `QUEUES` (relay-jobs, relay-ai)
+└── JobQueues               (every queue by name, for whatever reads an entry: §8.1)
+    A queue added to `QUEUES` is registered in both roots, and JobQueues reaches it.
 
 JobCoreModule  (imported by BOTH roots: the domain, with no queue and no transport)
 ├── imports RedisModule, StorageModule, ProductsModule, OutboundModule, EnrichmentModule
@@ -3446,6 +3451,7 @@ A spec line that survives contact with code should be **edited, not defended**.
 | 2026-10-28 | §9.2 — `job.updated` carries `progress`, and progress emits are throttled to one per job per 500 ms with the last one always sent. The window governs the database write too: one clock, one staleness window, and it also bounds the write amplification a client could ask for with `steps: 100`. A12b registered for both halves. |
 | 2026-10-28 | §5, §6.2, §9.2, D22 — `CANCELLED` and `cancelRequested` added, with `POST /jobs/:id/cancel`. The API may finish only a `QUEUED` job; a `RUNNING` one is finished by the worker when its handler stops at a boundary. The worker checks the flag before claiming, so a cancel never strands a job and a retry never re-runs a cancelled handler. A cancel of a job that already succeeded or was dead-lettered is `409 JOB_ALREADY_FINISHED`; only an already-cancelled job answers `202`. §4.3's `progress` row corrected to `<=`. |
 | 2026-10-28 | §6.2, §14, D11 — **decided**: `POST /jobs/retry` re-drives dead letters by type, error code and dead-letter window, one bounded batch per call, writing outbox rows in the same transaction so the relay publishes them. A5c registered. The dead-letter error codes are one list the worker's writes are checked against at compile time. |
+| 2026-12-15 | §8.4, §10.1 — `JobDeliveryModule`: the job queues and `JobQueues`, built from `QUEUES`, imported by both roots. The list had been kept in five places (`QUEUES`, `JobQueues`' constructor, and each root's `registerQueue` and providers). Parked by the review of 2026-11-24. |
 | 2026-12-15 | §6.3d, §7.7 — a model outage reaches the owner in words. A 5xx, no connection, a refused key, a 429 with no `Retry-After` and a timeout had all been "Internal error"; each is now `LlmUnavailableError` or `LlmTimeoutError`, passed on as a `RetryableJobError` naming only a status. A 400 stays hidden: it is Relay's bug. An error can carry a `cause`, and `describeError` prints it after the error's own words. A22 checks the message on the dead-lettered batch. |
 | 2026-12-15 | §6.2, §15.2 — `POST /auth/password`, a password change while signed in. It ends every session of the account but the one it answers with, since a password changed because it leaked must not leave the leak signed in. A wrong current password is `403 WRONG_PASSWORD`, not 401, which a client reads as an expired session. A reset by email is not in it: Relay sends no email yet. |
 | 2026-12-15 | §6.2, D14 — `GET /products?q=`, and a `total`. A search in the sku or the name, in any case, and how many match on every page. Prisma's `contains` leaves `%` and `_` as LIKE wildcards ("50%" found "500 ml"), so the search escapes them, and the backslash that escapes them. No index for it: a store holds at most its plan's 5 000 products. |
