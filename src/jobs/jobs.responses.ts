@@ -103,3 +103,5 @@ export const pipelineView = z
 export const startedPipelineView = pipelineView
   .extend({ replayed: z.boolean() })
   .strict();
+
+export const pipelinePage = page(pipelineView);

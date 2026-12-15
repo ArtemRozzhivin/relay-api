@@ -699,7 +699,7 @@ None blocks the deploy. Each one that changes the contract is mirrored in that g
 - [ ] **What the dashboard lacks**, worked around in its guide for now:
   - `/auth/me`; refresh returns no user — done 2026-12-15;
   - `type` and `pipelineId` on `job.updated` — done 2026-12-15;
-  - `GET /pipelines`, and a `pipelineId` filter on `/jobs`;
+  - `GET /pipelines`, and a `pipelineId` filter on `/jobs` — done 2026-12-15;
   - product search and a total;
   - password change and reset;
   - a Claude outage that reaches its owner as more than "Internal error".
