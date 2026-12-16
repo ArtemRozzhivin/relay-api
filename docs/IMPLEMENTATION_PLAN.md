@@ -19,7 +19,7 @@ in a runnable, demonstrable state.
 - [x] **M7** · Realtime
 - [x] **M8** · Observability and hardening
 - [x] **M9** · Test harness and CI
-- [ ] **M10** · Load testing
+- [x] **M10** · Load testing
 - [x] **M11** · Deployment
 
 ### Product phases — the real-job proposal (2026-10-24)
@@ -31,8 +31,8 @@ in a runnable, demonstrable state.
 - [x] **PE** · Pipeline fan-out
 - [x] **PF** · API keys and public docs
 - [x] **PJ** · A real model for `ai.enrich`
-- [ ] **PH** · Presentation — README, diagram, demo — one A3 run from the README left
-- [ ] **PI** · Billing
+- [x] **PH** · Presentation — README, diagram, demo
+- [x] **PI** · Billing
 
 - **PG** · Dashboard — owner's track, not planned here
 
@@ -40,7 +40,7 @@ M1–M11 are the engine; PA–PI are the product built on it. They are lettered,
 because **they do not run in numeric order**:
 
 ```
-M7 ✓ → M9 ✓ → PA ✓ → PB ✓ → PC ✓ → M8 ✓ → PD ✓ → PE ✓ → PF ✓ → PJ ✓ → M10 → M11 ✓ → PH → PI
+M7 ✓ → M9 ✓ → PA ✓ → PB ✓ → PC ✓ → M8 ✓ → PD ✓ → PE ✓ → PF ✓ → PJ ✓ → M10 ✓ → M11 ✓ → PH ✓ → PI ✓
 ```
 
 M9 comes before PA because PA–PE add roughly twenty acceptance criteria and the suite already
@@ -252,7 +252,9 @@ the same job id rather than `409`, so retry logic stays out of the client.
   ```
   _Only the worker moves a job past_ `QUEUED`_._
   ```
-- [ ] **5.6 · Compose** — two services, same image, different commands, `restart: unless-stopped`.
+- [x] **5.6 · Compose** — two services, same image, different commands, `restart: unless-stopped`.
+  Done in M11: `deploy/compose.yml` runs `api` and `worker` from one image, `node dist/main.js` and
+  `node dist/worker.js`, each `restart: unless-stopped`.
   ```
   _The worker's crash policy is a deployment decision, not an application one._
   ```
@@ -555,8 +557,8 @@ Each step is motivated by the failure of the one before it.
   ```
   _Both triggers are defined as measurements, not opinions._
   ```
-- [ ] **10.7 · Prune published `Outbox` rows.** _Deferred 2026-12-01: a code change, and phase 10
-  changes no code for now; picked up later._ The relay's query stays fast — the partial index
+- ~~**10.7 · Prune published `Outbox` rows.**~~ **Skipped 2026-12-16, by the owner.** _Deferred
+  2026-12-01: a code change, and phase 10 changes no code for now._ The relay's query stays fast — the partial index
   `Outbox_pending_idx` holds only unpublished rows — but published rows are never deleted, so the
   table itself grows for the life of the system.
   ```
@@ -696,13 +698,13 @@ None blocks the deploy. Each one that changes the contract is mirrored in that g
   needs them. Hidden rather than deleted, since 20 assertions, 10 integration files and the load
   tests run on them. `TEST_JOB_TYPES`, off by default, decides whether `POST /jobs` takes them;
   off, they are in neither the API nor `/docs` (§2, §11).
-- [ ] **What the dashboard lacks**, worked around in its guide for now:
+- [x] **What the dashboard lacks**, worked around in its guide for now:
   - `/auth/me`; refresh returns no user — done 2026-12-15;
   - `type` and `pipelineId` on `job.updated` — done 2026-12-15;
   - `GET /pipelines`, and a `pipelineId` filter on `/jobs` — done 2026-12-15;
   - product search and a total — done 2026-12-15;
-  - password change and reset — the change done 2026-12-15; a reset needs email, which Relay
-    doesn't send yet;
+  - password change and reset — the change done 2026-12-15; the reset **skipped 2026-12-16, by
+    the owner**: it needs email, which Relay doesn't send;
   - a Claude outage that reaches its owner as more than "Internal error" — done 2026-12-15.
 - [ ] **Sign-in through the dashboard's server.** If the dashboard signs users in from its own
   server, every user shares that server's address and its 10 logins a minute. Decide when the
@@ -1079,9 +1081,9 @@ after the demo (D33).
 
 ### Done when
 
-- [ ] A reader who knows nothing about the project can run it and reproduce A3 from the README.
-  **Waits on one run** of `npm run test:assertions -- a3-crash-mid-charge`, following the README
-  alone; it needs the local API and worker stopped.
+- [x] A reader who knows nothing about the project can run it and reproduce A3 from the README.
+  **Done 2026-12-16:** `npm run test:assertions -- a3-crash-mid-charge`, run by the owner from the
+  README alone with the local API and worker stopped, passed in 63 s.
 
 ---
 
@@ -1141,9 +1143,14 @@ I.1 and I.2 need no Stripe account, so they come first while the owner sets one 
 
 ### Done when
 
-- [ ] The same webhook delivered twice changes state once; out-of-order events still converge
-- [ ] Two parallel imports near the limit never exceed it in total
-- [ ] Access is never granted without a verified webhook
+- [x] The same webhook delivered twice changes state once; out-of-order events still converge —
+  `billing-webhook.e2e-spec.ts`: an event stored and synced once however often Stripe delivers it,
+  and every order of the events ending on what Stripe holds
+- [x] Two parallel imports near the limit never exceed it in total — `products.e2e-spec.ts`: two
+  imports at once take the last places and no more
+- [x] Access is never granted without a verified webhook — `billing-webhook.e2e-spec.ts` refuses
+  an event unsigned, signed with another secret, changed after signing or more than five minutes
+  old, storing nothing; `billing.e2e-spec.ts`: a checkout grants nothing
 
 # Later · What the review fixes parked
 
