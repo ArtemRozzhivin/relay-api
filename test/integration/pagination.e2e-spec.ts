@@ -4,8 +4,8 @@ import type { INestApplication } from '@nestjs/common';
 import type { Server } from 'node:http';
 import request from 'supertest';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
-import { registerAndLogin, startApp } from '../support/http.js';
-import { deleteUsers, seedJob } from '../support/db.js';
+import { startApp, trackedAccounts } from '../support/http.js';
+import { seedJob } from '../support/db.js';
 
 // What a cursor has to get right that an offset does not: every row exactly
 // once, however the list changes while a client is part-way through it (D14).
@@ -13,15 +13,7 @@ describe('cursor pagination', () => {
   let app: INestApplication;
   let server: Server;
   let prisma: PrismaService;
-  const users: string[] = [];
-
-  const register = async (label: string) => {
-    const account = await registerAndLogin(server, `page-${label}`);
-
-    users.push(account.userId);
-
-    return account;
-  };
+  const { register, deleteAll } = trackedAccounts('page', () => server);
 
   const get = (token: string, path: string) =>
     request(server).get(path).set('Authorization', `Bearer ${token}`);
@@ -75,7 +67,7 @@ describe('cursor pagination', () => {
   });
 
   afterAll(async () => {
-    await deleteUsers(prisma, users);
+    await deleteAll(prisma);
     await app.close();
   });
 
@@ -236,11 +228,121 @@ describe('cursor pagination', () => {
 
       const { body } = await get(token, '/products').expect(200);
 
-      expect(body.data).toEqual({ items: [], nextCursor: null });
+      expect(body.data).toEqual({ items: [], nextCursor: null, total: 0 });
     });
 
     it('refuses a caller with no token', async () => {
       await request(server).get('/products').expect(401);
+    });
+
+    it('counts the whole catalog on every page', async () => {
+      const { token, userId } = await register('total');
+
+      await catalogOf(userId, 250);
+
+      const totals: number[] = [];
+      let cursor: string | null = null;
+
+      do {
+        const query: string = cursor
+          ? `?limit=100&cursor=${encodeURIComponent(cursor)}`
+          : '?limit=100';
+        const { body } = await get(token, `/products${query}`).expect(200);
+
+        totals.push(body.data.total);
+        cursor = body.data.nextCursor;
+      } while (cursor);
+
+      expect(totals).toEqual([250, 250, 250]);
+    });
+
+    describe('searched with ?q', () => {
+      const stock = (userId: string, products: [string, string][]) =>
+        prisma.product.createMany({
+          data: products.map(([sku, name]) => ({
+            userId,
+            sku,
+            name,
+            priceCents: 100,
+            currency: 'EUR',
+          })),
+        });
+
+      const skusFor = async (token: string, query: string) => {
+        const { body } = await get(token, `/products?${query}`).expect(200);
+
+        return {
+          skus: body.data.items.map(({ sku }: { sku: string }) => sku),
+          total: body.data.total,
+          nextCursor: body.data.nextCursor,
+        };
+      };
+
+      it('finds it in the sku or the name, in any case, and pages and counts only the matches', async () => {
+        const mine = await register('search');
+        const theirs = await register('search-other');
+
+        await stock(mine.userId, [
+          ['BOOT-1', 'Hiking boots'],
+          ['BOOT-2', 'Rain boots'],
+          ['CANDLE-1', 'Soy candle'],
+          ['LIP-1', 'Bootcut-proof lipstick'],
+        ]);
+        await stock(theirs.userId, [['BOOT-9', 'Their boots']]);
+
+        const first = await skusFor(mine.token, 'q=bOoT&limit=2');
+
+        expect(first).toMatchObject({ skus: ['BOOT-1', 'BOOT-2'], total: 3 });
+
+        const second = await skusFor(
+          mine.token,
+          `q=bOoT&limit=2&cursor=${encodeURIComponent(first.nextCursor)}`,
+        );
+
+        expect(second).toEqual({ skus: ['LIP-1'], total: 3, nextCursor: null });
+        expect(await skusFor(mine.token, 'q=%20%20candle%20')).toMatchObject({
+          skus: ['CANDLE-1'],
+          total: 1,
+        });
+        expect(await skusFor(mine.token, 'q=nothing-like-it')).toEqual({
+          skus: [],
+          total: 0,
+          nextCursor: null,
+        });
+      });
+
+      // LIKE's wildcards, typed by a seller, are what they look like.
+      it('reads %, _ and \\ as themselves', async () => {
+        const { token, userId } = await register('search-wildcards');
+
+        await stock(userId, [
+          ['MUG-1', '50% off mug'],
+          ['MUG-2', '500 ml mug'],
+          ['TAG-1', 'tag_a'],
+          ['TAG-2', 'tagXa'],
+          ['PATH-1', 'C:\\files'],
+          ['PATH-2', 'C:files'],
+        ]);
+
+        expect(
+          await skusFor(token, `q=${encodeURIComponent('50%')}`),
+        ).toMatchObject({ skus: ['MUG-1'], total: 1 });
+        expect(await skusFor(token, 'q=tag_a')).toMatchObject({
+          skus: ['TAG-1'],
+          total: 1,
+        });
+        // The escape's own character, escaped too.
+        expect(
+          await skusFor(token, `q=${encodeURIComponent('C:\\f')}`),
+        ).toMatchObject({ skus: ['PATH-1'], total: 1 });
+      });
+
+      it('refuses a search that is empty once trimmed, or too long', async () => {
+        const { token } = await register('search-invalid');
+
+        await get(token, '/products?q=%20%20').expect(400);
+        await get(token, `/products?q=${'x'.repeat(101)}`).expect(400);
+      });
     });
   });
 });

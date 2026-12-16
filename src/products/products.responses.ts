@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { ProductCategory } from '../generated/prisma/enums.js';
-import { instant, page } from '../docs/openapi-schemas.js';
+import { count, instant, page } from '../docs/openapi-schemas.js';
 
 const image = z
   .discriminatedUnion('status', [
@@ -51,4 +51,10 @@ export const productView = z
   })
   .strict();
 
-export const productPage = page(productView);
+export const productPage = page(productView)
+  .extend({
+    total: count.describe(
+      'How many products match, on every page: the whole catalog without `q`',
+    ),
+  })
+  .strict();

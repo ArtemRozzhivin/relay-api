@@ -6,9 +6,9 @@ import type { Server } from 'node:http';
 import request from 'supertest';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { pipelineKey } from '../../src/jobs/engine/pipeline-keys.js';
-import { postUploadForm } from '../support/upload-form.js';
-import { registerAndLogin, startApp } from '../support/http.js';
-import { deleteUsers, seedJob } from '../support/db.js';
+import { uploadCsv } from '../support/upload-form.js';
+import { startApp, trackedAccounts } from '../support/http.js';
+import { seedJob, seedPipeline } from '../support/db.js';
 
 // POST /pipelines and GET /pipelines/:id (§6.3e): a pipeline and its import
 // are written together, once per key, and a client follows the run by the
@@ -17,28 +17,10 @@ describe('pipelines over HTTP', () => {
   let app: INestApplication;
   let server: Server;
   let prisma: PrismaService;
-  const users: string[] = [];
-
-  const register = async (label: string) => {
-    const account = await registerAndLogin(server, `pipelines-${label}`);
-
-    users.push(account.userId);
-
-    return account;
-  };
+  const { register, deleteAll } = trackedAccounts('pipelines', () => server);
 
   // The file is checked when the pipeline starts, so it needs a real one.
-  const uploaded = async (token: string) => {
-    const { body } = await request(server)
-      .post('/uploads')
-      .set('Authorization', `Bearer ${token}`);
-
-    expect(
-      (await postUploadForm(body.data, 'sku,name,price,currency\n')).status,
-    ).toBe(204);
-
-    return body.data.key as string;
-  };
+  const uploaded = (token: string) => uploadCsv(server, token);
 
   const start = (token: string, body: unknown, idempotencyKey = randomUUID()) =>
     request(server)
@@ -61,7 +43,7 @@ describe('pipelines over HTTP', () => {
   });
 
   afterAll(async () => {
-    await deleteUsers(prisma, users);
+    await deleteAll(prisma);
     await app.close();
   });
 
@@ -262,5 +244,187 @@ describe('pipelines over HTTP', () => {
     );
 
     expect(refused.error.code).toBe('PIPELINE_NOT_FOUND');
+  });
+});
+
+// GET /pipelines, and GET /jobs?pipelineId: what a dashboard's run history and
+// a pipeline's own jobs table read.
+describe('listing pipelines', () => {
+  let app: INestApplication;
+  let server: Server;
+  let prisma: PrismaService;
+  const { register, deleteAll } = trackedAccounts(
+    'pipelines-list',
+    () => server,
+  );
+
+  const get = (token: string, path: string) =>
+    request(server).get(path).set('Authorization', `Bearer ${token}`);
+
+  // A pipeline as POST /pipelines writes it: the row and its import, in one
+  // go. Written directly, since an account runs one pipeline at a time.
+  const seeded = async (
+    userId: string,
+    createdAt: Date,
+    status: 'RUNNING' | 'COMPLETED' = 'RUNNING',
+  ) => {
+    const pipeline = await seedPipeline(prisma, { userId, createdAt, status });
+
+    await seedJob(prisma, {
+      userId,
+      type: 'import.csv',
+      pipelineId: pipeline.id,
+      idempotencyKey: pipelineKey(pipeline.id, 'import'),
+    });
+
+    return pipeline.id;
+  };
+
+  beforeAll(async () => {
+    ({ app, server } = await startApp());
+    prisma = app.get(PrismaService);
+  });
+
+  afterAll(async () => {
+    await deleteAll(prisma);
+    await app.close();
+  });
+
+  it("lists the account's pipelines newest first, each as GET /pipelines/:id answers it", async () => {
+    const { token, userId } = await register('order');
+    const other = await register('order-other');
+    const oldest = await seeded(userId, new Date('2026-12-01T10:00:00Z'));
+    const middle = await seeded(userId, new Date('2026-12-02T10:00:00Z'));
+    const newest = await seeded(userId, new Date('2026-12-03T10:00:00Z'));
+
+    await seeded(other.userId, new Date('2026-12-04T10:00:00Z'));
+    await seedJob(prisma, { userId, type: 'ai.enrich', pipelineId: middle });
+
+    const { body } = await get(token, '/pipelines').expect(200);
+
+    expect(body.data.items.map(({ id }: { id: string }) => id)).toEqual([
+      newest,
+      middle,
+      oldest,
+    ]);
+    expect(body.data.nextCursor).toBeNull();
+
+    for (const item of body.data.items) {
+      const { body: one } = await get(token, `/pipelines/${item.id}`).expect(
+        200,
+      );
+
+      expect(item).toEqual(one.data);
+    }
+
+    expect(body.data.items[1].jobs).toEqual({
+      'import.csv': { QUEUED: 1 },
+      'ai.enrich': { QUEUED: 1 },
+    });
+  });
+
+  it('pages by cursor, every pipeline once, through equal timestamps', async () => {
+    const { token, userId } = await register('pages');
+    const tie = new Date('2026-12-05T10:00:00.000Z');
+
+    for (const at of [tie, tie, tie, new Date('2026-12-05T11:00:00.000Z')]) {
+      await seeded(userId, at);
+    }
+
+    const seen: string[] = [];
+    let cursor: string | null = null;
+
+    do {
+      const query: string = cursor
+        ? `?limit=2&cursor=${encodeURIComponent(cursor)}`
+        : '?limit=2';
+      const { body } = await get(token, `/pipelines${query}`).expect(200);
+
+      expect(body.data.items.length).toBeLessThanOrEqual(2);
+      seen.push(...body.data.items.map(({ id }: { id: string }) => id));
+      cursor = body.data.nextCursor;
+    } while (cursor);
+
+    const expected = await prisma.pipeline.findMany({
+      where: { userId },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: { id: true },
+    });
+
+    expect(seen).toEqual(expected.map(({ id }) => id));
+  });
+
+  it('filters by status, and answers an empty page for an account with none', async () => {
+    const { token, userId } = await register('status');
+    const done = await seeded(
+      userId,
+      new Date('2026-12-06T10:00:00Z'),
+      'COMPLETED',
+    );
+
+    await seeded(userId, new Date('2026-12-07T10:00:00Z'));
+
+    const { body } = await get(token, '/pipelines?status=COMPLETED').expect(
+      200,
+    );
+
+    expect(body.data.items.map(({ id }: { id: string }) => id)).toEqual([done]);
+
+    const fresh = await register('status-none');
+    const { body: none } = await get(fresh.token, '/pipelines').expect(200);
+
+    expect(none.data).toEqual({ items: [], nextCursor: null });
+  });
+
+  it('answers a read key, as GET /pipelines/:id does', async () => {
+    const { token, userId } = await register('key');
+    const id = await seeded(userId, new Date('2026-12-08T10:00:00Z'));
+    const { body: made } = await request(server)
+      .post('/api-keys')
+      .set('Authorization', `Bearer ${token}`)
+      .send({ name: 'Reader', scopes: ['read'] })
+      .expect(201);
+
+    const { body } = await get(made.data.key, '/pipelines').expect(200);
+
+    expect(body.data.items.map((item: { id: string }) => item.id)).toEqual([
+      id,
+    ]);
+  });
+
+  it("lists one pipeline's jobs with GET /jobs?pipelineId, and none of another account's", async () => {
+    const { token, userId } = await register('jobs');
+    const other = await register('jobs-other');
+    const pipelineId = await seeded(userId, new Date('2026-12-09T10:00:00Z'));
+    const batch = await seedJob(prisma, {
+      userId,
+      type: 'ai.enrich',
+      pipelineId,
+    });
+
+    await seedJob(prisma, { userId, type: 'ai.enrich' });
+
+    const { body } = await get(token, `/jobs?pipelineId=${pipelineId}`).expect(
+      200,
+    );
+
+    expect(body.data.items).toHaveLength(2);
+    expect(
+      body.data.items.every(
+        (job: { pipelineId: string }) => job.pipelineId === pipelineId,
+      ),
+    ).toBe(true);
+    expect(body.data.items.map(({ id }: { id: string }) => id)).toContain(
+      batch.id,
+    );
+
+    const { body: theirs } = await get(
+      other.token,
+      `/jobs?pipelineId=${pipelineId}`,
+    ).expect(200);
+
+    expect(theirs.data.items).toEqual([]);
+
+    await get(token, '/jobs?pipelineId=not-a-uuid').expect(400);
   });
 });

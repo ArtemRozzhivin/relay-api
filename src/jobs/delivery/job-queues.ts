@@ -1,21 +1,13 @@
-import { Injectable } from '@nestjs/common';
-import { InjectQueue } from '@nestjs/bullmq';
 import type { Queue } from 'bullmq';
-import { AI_QUEUE, JOBS_QUEUE, type JobMessage } from './job-queue.js';
+import type { JobMessage } from './job-queue.js';
 
 /** Every queue a job can be delivered through, by name. */
-@Injectable()
 export class JobQueues {
   private readonly byName: ReadonlyMap<string, Queue<JobMessage>>;
 
-  constructor(
-    @InjectQueue(JOBS_QUEUE) jobs: Queue<JobMessage>,
-    @InjectQueue(AI_QUEUE) ai: Queue<JobMessage>,
-  ) {
-    this.byName = new Map([
-      [JOBS_QUEUE, jobs],
-      [AI_QUEUE, ai],
-    ]);
+  /** Built by `JobDeliveryModule`, one entry for each of `QUEUES`. */
+  constructor(queues: Iterable<readonly [string, Queue<JobMessage>]>) {
+    this.byName = new Map(queues);
   }
 
   /**

@@ -5,8 +5,8 @@ import type { INestApplication } from '@nestjs/common';
 import type { Server } from 'node:http';
 import request from 'supertest';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
-import { registerAndLogin, startApp } from '../support/http.js';
-import { deleteUsers, seedJob } from '../support/db.js';
+import { startApp, trackedAccounts } from '../support/http.js';
+import { seedJob } from '../support/db.js';
 
 // A request that carries an API key instead of a login (§6.3f): let in as the
 // key's owner, on the routes and methods its scopes reach, and on no others.
@@ -14,15 +14,7 @@ describe('a request with an API key', () => {
   let app: INestApplication;
   let server: Server;
   let prisma: PrismaService;
-  const users: string[] = [];
-
-  const register = async (label: string) => {
-    const account = await registerAndLogin(server, `key-auth-${label}`);
-
-    users.push(account.userId);
-
-    return account;
-  };
+  const { register, deleteAll } = trackedAccounts('key-auth', () => server);
 
   // A seller and the key they made, with the scopes given.
   const keyed = async (scopes: string[] = ['read', 'write']) => {
@@ -58,7 +50,7 @@ describe('a request with an API key', () => {
   });
 
   afterAll(async () => {
-    await deleteUsers(prisma, users);
+    await deleteAll(prisma);
     await app.close();
   });
 

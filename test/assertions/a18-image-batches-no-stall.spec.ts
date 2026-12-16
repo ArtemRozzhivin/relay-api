@@ -22,6 +22,19 @@ const PER_BATCH = 20;
 const LOOP_MAX_MS = 1000;
 const REDIS_MAX_MS = 1000;
 
+// The most of these runs that were going at one moment: at a run's start,
+// every run begun by then and not yet finished, itself included.
+const mostAtOnce = (runs: { startedAt: Date; finishedAt: Date }[]) =>
+  Math.max(
+    ...runs.map(
+      ({ startedAt }) =>
+        runs.filter(
+          (other) =>
+            other.startedAt <= startedAt && startedAt < other.finishedAt,
+        ).length,
+    ),
+  );
+
 interface Probe {
   samples: number;
   loopMaxMs: number;
@@ -118,6 +131,19 @@ describe('A18 · image batches at the chosen concurrency do not self-stall', () 
 
     await harness.waitForLog(worker, /relay-probe/);
 
+    // Each job's last attempt: when it was claimed, and when it succeeded.
+    const runs = await harness.prisma.job.findMany({
+      where: { id: { in: jobIds } },
+      select: { startedAt: true, finishedAt: true },
+    });
+    const atOnce = mostAtOnce(
+      runs.map(({ startedAt, finishedAt }) => ({
+        startedAt: startedAt!,
+        finishedAt: finishedAt!,
+      })),
+    );
+    const retried = worker.log.match(/failed, will retry: [^"]*/g) ?? [];
+
     const probe = JSON.parse(
       worker.log
         .match(/relay-probe (.+)/g)!
@@ -131,8 +157,9 @@ describe('A18 · image batches at the chosen concurrency do not self-stall', () 
       `A18 ${JSON.stringify({
         seconds,
         images: BATCHES * PER_BATCH,
+        atOnce,
         ...probe,
-        retried: worker.log.match(/failed, will retry: [^"]*/g) ?? [],
+        retried,
       })}\n`,
     );
 
@@ -148,6 +175,10 @@ describe('A18 · image batches at the chosen concurrency do not self-stall', () 
       }),
     ).toBe(BATCHES * PER_BATCH);
     expect(worker.count(/stalled; the queue will/)).toBe(0);
+    // That none stalled means something only if they ran at once, at the
+    // worker's concurrency. From each job's last attempt: a batch retried
+    // after a failed download may have run beside fewer of the others.
+    expect(atOnce).toBeGreaterThanOrEqual(BATCHES - retried.length);
     expect(probe.loopMaxMs).toBeLessThan(LOOP_MAX_MS);
     expect(probe.redisMaxMs).toBeLessThan(REDIS_MAX_MS);
   });

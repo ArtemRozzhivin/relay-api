@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { IdempotencyKeyReusedError } from '../../common/errors/app-error.js';
 
 // Key order is not part of a JSON object's meaning, so it must not be part of
 // its fingerprint: a client that rebuilds the same body from a map whose
@@ -35,3 +36,22 @@ export const requestHash = (input: object) =>
   createHash('sha256')
     .update(JSON.stringify(canonical(input)))
     .digest('hex');
+
+/**
+ * Tells a request that lost the insert under its `Idempotency-Key` whether it
+ * was a retry of the one that won, to be answered as a replay, or a different
+ * request that reused the key (D28).
+ *
+ * Compared after losing the insert, never checked before it: the unique index
+ * already decided which request was first (A1), so this only has to say
+ * whether the loser was a retry of it.
+ *
+ * @param stored the winner's hash. `null` is a job from before the hash was
+ * stored, which can only be replayed.
+ * @throws IdempotencyKeyReusedError (422) when the bodies differ.
+ */
+export const assertSameRequest = (stored: string | null, hash: string) => {
+  if (stored !== null && stored !== hash) {
+    throw new IdempotencyKeyReusedError();
+  }
+};

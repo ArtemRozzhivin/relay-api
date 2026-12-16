@@ -72,8 +72,22 @@ export class LlmTimeoutError extends Error {
     readonly worstCase: Pick<LlmReply, 'tokensIn' | 'tokensOut'>,
     timeoutMs: number,
   ) {
-    super(`The language model gave no reply within ${timeoutMs} ms`);
+    super(`The AI model gave no reply within ${timeoutMs} ms`);
     this.name = 'LlmTimeoutError';
+  }
+}
+
+/**
+ * The provider could not answer, through no fault of the request: its API is
+ * down or overloaded, unreachable, refused Relay's key, or holds Relay's usage
+ * limit as spent. The message is written for the job's owner, and names no
+ * more than a status; what the API said is the {@link Error.cause}, for the
+ * worker's log. Fails the attempt, and the job's retries are what wait.
+ */
+export class LlmUnavailableError extends Error {
+  constructor(reason: string, options?: ErrorOptions) {
+    super(`The AI model is unavailable: ${reason}`, options);
+    this.name = 'LlmUnavailableError';
   }
 }
 

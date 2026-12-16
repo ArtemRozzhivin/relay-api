@@ -38,3 +38,19 @@ describe('describeError', () => {
     ).toBe('outer');
   });
 });
+
+describe('describeError, for an error that wraps another', () => {
+  it('reads the wrapper and what is underneath it, each level once', () => {
+    const sdk = new Error('529 {"type":"overloaded_error"}');
+    const owner = new Error(
+      'The AI model is unavailable: its API answered 529',
+      {
+        cause: sdk,
+      },
+    );
+
+    expect(describeError(owner)).toBe(
+      'The AI model is unavailable: its API answered 529 (529 {"type":"overloaded_error"})',
+    );
+  });
+});

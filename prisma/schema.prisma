@@ -159,6 +159,8 @@ model Pipeline {
   jobs Job[]
 
   @@unique([userId, idempotencyKey])
+  // GET /pipelines: an account's pipelines, newest first, by (createdAt, id).
+  @@index([userId, createdAt(sort: Desc), id(sort: Desc)])
 }
 
 enum ApiKeyScope {
@@ -261,6 +263,13 @@ enum ProductCategory {
   other
 }
 
+/// What a handler concluded about one input of a product: its image (§6.3c) or its text
+/// (§6.3d). No value yet is NULL.
+enum Conclusion {
+  READY
+  FAILED
+}
+
 /// A store's product, written by `import.csv`. A store knows it by its own `sku`, never by
 /// our `id`, so `(userId, sku)` is what an import matches on — and what makes a replayed batch
 /// harmless (D30).
@@ -276,15 +285,15 @@ model Product {
   currency            String
   /// As written in the file, so untrusted until phase C's guard has checked it.
   imageUrl            String?
-  /// `READY` or `FAILED`: what image.process concluded about `imageSourceUrl`. Describes the
-  /// product's image only while `imageSourceUrl` equals `imageUrl`.
-  imageStatus         String?
+  /// What image.process concluded about `imageSourceUrl`. Describes the product's image only
+  /// while `imageSourceUrl` equals `imageUrl`.
+  imageStatus         Conclusion?
   imageSourceUrl      String?
   /// Why the image at `imageSourceUrl` could not be used; set only when `FAILED`.
   imageError          String?
-  /// `READY` or `FAILED`: what ai.enrich concluded from the input `enrichmentInputHash` names.
-  /// Describes the product only while that hash is still the hash of its input.
-  enrichmentStatus    String?
+  /// What ai.enrich concluded from the input `enrichmentInputHash` names. Describes the
+  /// product only while that hash is still the hash of its input.
+  enrichmentStatus    Conclusion?
   enrichmentInputHash String?
   /// Why ai.enrich could not enrich the product; set only when `FAILED`.
   enrichmentError     String?

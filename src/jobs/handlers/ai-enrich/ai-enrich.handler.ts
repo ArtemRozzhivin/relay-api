@@ -7,6 +7,7 @@ import {
   LLM_PROVIDER,
   LlmRateLimitError,
   LlmTimeoutError,
+  LlmUnavailableError,
   estimateCostUsd,
   type EnrichmentInput,
   type LlmProvider,
@@ -24,6 +25,7 @@ import {
   type AllowanceAnswer,
 } from '../../../billing/ai-allowance.service.js';
 import { PLAN_NAMES } from '../../../billing/plans.js';
+import { RetryableJobError } from '../../../common/errors/app-error.js';
 
 type Target = Awaited<ReturnType<ProductsService['forEnrichment']>>[number];
 
@@ -255,9 +257,22 @@ export class AiEnrichJobHandler extends JobHandler<PayloadOf<'ai.enrich'>> {
       }
 
       // A busy model pauses the queue rather than failing the attempt.
-      throw error instanceof LlmRateLimitError
-        ? new JobRateLimitedError(error.retryAfterMs)
-        : error;
+      if (error instanceof LlmRateLimitError) {
+        throw new JobRateLimitedError(error.retryAfterMs);
+      }
+
+      // An outage or a timeout fails the attempt in words its owner is
+      // shown, where any other error is only "Internal error": it may be
+      // Relay's own, and name what the owner should not see.
+      if (error instanceof LlmUnavailableError) {
+        throw new RetryableJobError(error.message, { cause: error.cause });
+      }
+
+      if (error instanceof LlmTimeoutError) {
+        throw new RetryableJobError(error.message);
+      }
+
+      throw error;
     }
 
     // Before the reply is checked: a reply that fails every check was paid

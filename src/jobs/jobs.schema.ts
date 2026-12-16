@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { JobStatus } from '../generated/prisma/enums.js';
+import { JobStatus, PipelineStatus } from '../generated/prisma/enums.js';
 import { DEAD_LETTER_CODES } from './engine/job-error-codes.js';
 import { UPLOAD_KEY_PATTERN } from '../storage/object-keys.js';
 import { cursorParam, limitParam } from '../common/pagination/cursor.js';
@@ -174,6 +174,9 @@ export const listJobsSchema = z
     // would otherwise have left jobs in that state unfilterable.
     status: z.enum(JobStatus).optional(),
     type: z.enum(JOB_TYPES).optional(),
+    // One pipeline's jobs: its import, batches and summary. Another account's
+    // pipeline reads as an empty list, as an unknown one does.
+    pipelineId: z.uuid().optional(),
     limit: limitParam,
     // The last job a page held, by the two values the list is ordered on.
     cursor: cursorParam(
@@ -266,6 +269,24 @@ export const startPipelineSchema = z
 export type StartPipelineInput = z.infer<typeof startPipelineSchema>;
 
 export const pipelineIdSchema = z.uuid();
+
+// Paged as GET /jobs is, newest first by (createdAt, id).
+export const listPipelinesSchema = z
+  .object({
+    status: z.enum(PipelineStatus).optional(),
+    limit: limitParam,
+    cursor: cursorParam(
+      z.object({
+        createdAt: instant,
+        id: z.uuid(),
+      }),
+      // An ISO instant and a uuid.
+      24 + 36,
+    ).optional(),
+  })
+  .strict();
+
+export type ListPipelinesQuery = z.infer<typeof listPipelinesSchema>;
 
 // Resuming is the default and needs no word for it (D26); a restart is the one
 // a caller has to ask for.

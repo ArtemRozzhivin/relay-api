@@ -6,8 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { Registry } from '@prometheus-io/client';
 import request from 'supertest';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
-import { registerAndLogin, startApp } from '../support/http.js';
-import { deleteUsers } from '../support/db.js';
+import { startApp, trackedAccounts } from '../support/http.js';
 import { samples, sum } from '../support/metrics.js';
 
 const ALLOWED = 'https://dashboard.example';
@@ -30,15 +29,10 @@ describe('rate limits', () => {
   let server: Server;
   let alice: string;
   let bob: string;
-  const users: string[] = [];
+  const accounts = trackedAccounts('rl', () => server);
 
-  const register = async (label: string) => {
-    const { token, userId } = await registerAndLogin(server, `rl-${label}`);
-
-    users.push(userId);
-
-    return token;
-  };
+  const register = async (label: string) =>
+    (await accounts.register(label)).token;
 
   beforeAll(async () => {
     ({ app, server } = await startApp());
@@ -47,7 +41,7 @@ describe('rate limits', () => {
   });
 
   afterAll(async () => {
-    await deleteUsers(app.get(PrismaService), users);
+    await accounts.deleteAll(app.get(PrismaService));
     await app.close();
     vi.unstubAllEnvs();
   });

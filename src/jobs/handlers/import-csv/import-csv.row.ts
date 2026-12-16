@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { TerminalJobError } from '../../../common/errors/app-error.js';
 import { storableText } from '../../../common/validation/storable-text.js';
+import { describeIssues } from '../../../common/validation/describe-issues.js';
 import { SKU_MAX_LENGTH } from '../../../products/products.schema.js';
 import type { ProductRow } from '../../../products/products.service.js';
 
@@ -93,10 +94,9 @@ export const csvRowSchema = z
     priceCents: price,
   }));
 
-/** Why a row was refused, short enough to sit in a result or a report line. */
-export const describeInvalidRow = (error: z.ZodError) => {
-  const [issue] = error.issues;
-  const column = issue?.path.join('.') || 'row';
-
-  return `${column}: ${issue?.message ?? 'invalid'}`;
-};
+/**
+ * Why a row was refused: its first issue, which names the column, short
+ * enough to sit in a result or a report line.
+ */
+export const describeInvalidRow = (error: z.ZodError) =>
+  describeIssues(error, 1);

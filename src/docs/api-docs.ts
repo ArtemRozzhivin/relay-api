@@ -75,8 +75,8 @@ pipeline's own batches take none. A store holds at most its plan's products: an 
 row for a new one past that as invalid, with why, and imports the rest.
 
 Lists are paged by cursor: pass the \`nextCursor\` a page returns as \`?cursor=\`, until it is
-\`null\`. Jobs come newest first, products by \`sku\`, and dead letters in the order they died,
-oldest first.
+\`null\`. Jobs and pipelines come newest first, products by \`sku\`, and dead letters in the
+order they died, oldest first.
 `.trim();
 
 /**

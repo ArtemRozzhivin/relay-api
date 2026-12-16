@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { TestingModule } from '@nestjs/testing';
 import { PrismaModule } from '../../src/prisma/prisma.module.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
+import { JobTransitionService } from '../../src/jobs/engine/job-transition.service.js';
 import { PipelineFinalizeJobHandler } from '../../src/jobs/handlers/pipeline-finalize/pipeline-finalize.handler.js';
 import { recordingContext } from '../../src/jobs/engine/job-context.fixture.js';
 import { pipelineKey } from '../../src/jobs/engine/pipeline-keys.js';
@@ -91,7 +92,7 @@ describe('the pipeline.finalize handler', () => {
   beforeAll(async () => {
     moduleRef = await createTestModule({
       imports: [PrismaModule],
-      providers: [PipelineFinalizeJobHandler],
+      providers: [JobTransitionService, PipelineFinalizeJobHandler],
     });
     prisma = moduleRef.get(PrismaService);
     handler = moduleRef.get(PipelineFinalizeJobHandler);

@@ -5,6 +5,7 @@ import {
   HttpCode,
   Param,
   Post,
+  Query,
   Req,
 } from '@nestjs/common';
 import type { Request } from 'express';
@@ -15,15 +16,21 @@ import { CurrentUser } from '../../auth/decorators/current-user.decorator.js';
 import type { AuthenticatedUser } from '../../auth/auth.types.js';
 import { RateLimit } from '../../common/rate-limit/rate-limit.js';
 import {
+  listPipelinesSchema,
   pipelineIdSchema,
   startPipelineSchema,
+  type ListPipelinesQuery,
   type StartPipelineInput,
 } from '../jobs.schema.js';
 import { AllowApiKeys } from '../../api-keys/allow-api-keys.decorator.js';
 import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { HttpStatus } from '@nestjs/common';
 import { ApiData, ApiIdempotencyKey } from '../../docs/openapi-schemas.js';
-import { pipelineView, startedPipelineView } from '../jobs.responses.js';
+import {
+  pipelinePage,
+  pipelineView,
+  startedPipelineView,
+} from '../jobs.responses.js';
 
 @ApiTags('Pipelines')
 @AllowApiKeys()
@@ -59,6 +66,20 @@ export class PipelinesController {
     });
 
     return { ...pipeline, replayed };
+  }
+
+  @ApiOperation({ summary: "The account's pipelines, newest first" })
+  @ApiData(
+    HttpStatus.OK,
+    pipelinePage,
+    'A page of pipelines, each as `GET /pipelines/{id}` answers it',
+  )
+  @Get()
+  findMany(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query({ schema: listPipelinesSchema }) query: ListPipelinesQuery,
+  ) {
+    return this.pipelines.findMany(user.id, query);
   }
 
   @ApiOperation({

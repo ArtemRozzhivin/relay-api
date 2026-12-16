@@ -7,8 +7,8 @@ import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { AI_PRODUCTS } from '../../src/billing/ai-allowance.service.js';
 import { monthOf } from '../../src/billing/periods.js';
 import { PLAN_LIMITS } from '../../src/billing/plans.js';
-import { registerAndLogin, startApp } from '../support/http.js';
-import { deleteUsers, putOnPlan } from '../support/db.js';
+import { startApp, trackedAccounts } from '../support/http.js';
+import { putOnPlan } from '../support/db.js';
 import {
   FakeStripe,
   PRO_PRICE,
@@ -25,15 +25,7 @@ describe('billing over HTTP', () => {
   let server: Server;
   let prisma: PrismaService;
   let stripe: FakeStripe;
-  const users: string[] = [];
-
-  const register = async (label: string) => {
-    const account = await registerAndLogin(server, `billing-${label}`);
-
-    users.push(account.userId);
-
-    return account;
-  };
+  const { register, deleteAll } = trackedAccounts('billing', () => server);
 
   const as = (token: string) => ({
     overview: () =>
@@ -62,7 +54,7 @@ describe('billing over HTTP', () => {
   });
 
   afterAll(async () => {
-    await deleteUsers(prisma, users);
+    await deleteAll(prisma);
     await app.close();
     vi.unstubAllEnvs();
   });
@@ -346,7 +338,7 @@ describe('billing on a server without Stripe', () => {
   let app: INestApplication;
   let server: Server;
   let prisma: PrismaService;
-  const users: string[] = [];
+  const { register, deleteAll } = trackedAccounts('billing', () => server);
 
   beforeAll(async () => {
     ({ app, server } = await startApp());
@@ -354,14 +346,12 @@ describe('billing on a server without Stripe', () => {
   });
 
   afterAll(async () => {
-    await deleteUsers(prisma, users);
+    await deleteAll(prisma);
     await app.close();
   });
 
   it('shows the plan, says billing is off, and answers 503 for checkout, the portal and the webhook', async () => {
-    const { token, userId } = await registerAndLogin(server, 'billing-off');
-
-    users.push(userId);
+    const { token } = await register('off');
 
     const auth = { Authorization: `Bearer ${token}` };
     const { body } = await request(server)

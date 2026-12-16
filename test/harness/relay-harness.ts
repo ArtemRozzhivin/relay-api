@@ -20,7 +20,7 @@ import {
 } from '../../src/jobs/delivery/job-queue.js';
 import { workerEnvSchema } from '../../src/config/env.schema.js';
 import { postUploadForm } from '../support/upload-form.js';
-import { putOnPlan } from '../support/db.js';
+import { deleteUsers, putOnPlan } from '../support/db.js';
 import type { Plan } from '../../src/generated/prisma/enums.js';
 
 const QUEUE_PREFIX = 'bull:relay-jobs';
@@ -88,6 +88,8 @@ export interface ApiResponse<T = any> {
 /** A `job.updated` event, as a client receives it. */
 export interface JobEvent {
   id: string;
+  type: string;
+  pipelineId: string | null;
   status: string;
   progress?: unknown;
 }
@@ -206,6 +208,8 @@ export class RelayHarness {
 
   private readonly processes: ProcessHandle[] = [];
   private readonly sockets: Socket[] = [];
+  // Every account signUp() made: stop() deletes them, with all they own.
+  private readonly accounts: string[] = [];
   private jobQueue?: Queue;
 
   private constructor(private readonly port: number) {
@@ -355,8 +359,15 @@ export class RelayHarness {
     await Promise.all(this.processes.map((handle) => handle.terminate()));
 
     await this.jobQueue?.close();
-    await this.prisma.$disconnect();
-    this.redis.disconnect();
+
+    // After the processes are gone, so no worker writes behind the delete;
+    // disconnected even if the delete fails, or the test run never exits.
+    try {
+      await deleteUsers(this.prisma, this.accounts);
+    } finally {
+      await this.prisma.$disconnect();
+      this.redis.disconnect();
+    }
   }
 
   // ─── waiting ─────────────────────────────────────────────────────────────
@@ -492,6 +503,8 @@ export class RelayHarness {
     const user = await this.prisma.user.findUniqueOrThrow({
       where: { email },
     });
+
+    this.accounts.push(user.id);
 
     if (plan !== 'FREE') {
       await putOnPlan(this.prisma, user.id, plan);

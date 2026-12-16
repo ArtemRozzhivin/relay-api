@@ -58,11 +58,8 @@ describe('A13 · a large import does not grow with the file', () => {
     account = await harness.signUp('a13', 'PRO');
   });
 
-  afterAll(async () => {
-    // 5 000 products of 2 KB each would otherwise stay in the database.
-    await harness.prisma.user.deleteMany({ where: { id: account.id } });
-    await harness.stop();
-  });
+  // Its account, and the 5 000 products of 2 KB each, go with it.
+  afterAll(() => harness.stop());
 
   const importPeak = async (rows: number) => {
     const key = await harness.upload(account, csvOf(rows));

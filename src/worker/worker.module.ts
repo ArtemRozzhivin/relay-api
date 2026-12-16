@@ -4,8 +4,7 @@ import { BullModule } from '@nestjs/bullmq';
 import { LoggerModule } from 'nestjs-pino';
 import { PrismaModule } from '../prisma/prisma.module.js';
 import { JobCoreModule } from '../jobs/job-core.module.js';
-import { AI_QUEUE, JOBS_QUEUE } from '../jobs/delivery/job-queue.js';
-import { JobQueues } from '../jobs/delivery/job-queues.js';
+import { JobDeliveryModule } from '../jobs/delivery/job-delivery.module.js';
 import { AiJobsProcessor, JobsProcessor } from './jobs.processor.js';
 import { StrandedJobSweeper } from './stranded-job.sweeper.js';
 import { ImageFolderSweeper } from './image-folder.sweeper.js';
@@ -38,17 +37,13 @@ import { BillingProcessor } from './billing.processor.js';
         connection: { url: config.get('REDIS_URL', { infer: true }) },
       }),
     }),
-    BullModule.registerQueue(
-      { name: JOBS_QUEUE },
-      { name: AI_QUEUE },
-      { name: BILLING_QUEUE },
-    ),
+    JobDeliveryModule,
+    BullModule.registerQueue({ name: BILLING_QUEUE }),
     BillingModule,
   ],
   providers: [
     JobsProcessor,
     AiJobsProcessor,
-    JobQueues,
     StrandedJobSweeper,
     ImageFolderSweeper,
     JobMetrics,

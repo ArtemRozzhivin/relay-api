@@ -3,7 +3,6 @@ import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../prisma/prisma.service.js';
 import {
   ErrorReportNotFoundError,
-  IdempotencyKeyReusedError,
   JobAlreadyFinishedError,
   JobNotCancellableError,
   JobNotDeadLetteredError,
@@ -11,17 +10,13 @@ import {
   UploadNotFoundError,
 } from '../../common/errors/app-error.js';
 import { StorageService } from '../../storage/storage.service.js';
-import { errorReportKey, uploadPrefix } from '../../storage/object-keys.js';
+import { errorReportKey, isOwnUpload } from '../../storage/object-keys.js';
 import { JobTransitionService } from '../engine/job-transition.service.js';
 import { JobEventsPublisher } from '../events/job-events.publisher.js';
-import { Prisma, type Job } from '../../generated/prisma/client.js';
-import {
-  jobOptions,
-  messageId,
-  outboxEntry,
-  queueFor,
-} from '../delivery/job-queue.js';
+import { Prisma } from '../../generated/prisma/client.js';
+import { messageId, outboxEntry } from '../delivery/job-queue.js';
 import { JobQueues } from '../delivery/job-queues.js';
+import { JobPublisher } from '../delivery/job-publisher.js';
 import type {
   BulkRedriveInput,
   DeadLetterFilter,
@@ -30,7 +25,7 @@ import type {
   SubmitJobInput,
 } from '../jobs.schema.js';
 import type { ApiEnv } from '../../config/env.schema.js';
-import { requestHash } from './request-hash.js';
+import { assertSameRequest, requestHash } from './request-hash.js';
 import {
   assertUnderCap,
   isCapped,
@@ -93,6 +88,7 @@ export class JobsService {
     private readonly config: ConfigService<ApiEnv, true>,
     private readonly storage: StorageService,
     private readonly queues: JobQueues,
+    private readonly publisher: JobPublisher,
   ) {}
 
   /**
@@ -150,13 +146,7 @@ export class JobsService {
           where: { userId_idempotencyKey: { userId, idempotencyKey } },
         });
 
-        // Compared after losing the insert, never checked before it: the
-        // unique index already decided which request was first (A1), so this
-        // only has to say whether the loser was a retry of it. NULL is a row
-        // from before the hash was stored, which can only be replayed.
-        if (existing.requestHash !== null && existing.requestHash !== hash) {
-          throw new IdempotencyKeyReusedError();
-        }
+        assertSameRequest(existing.requestHash, hash);
 
         return { job: existing, replayed: true };
       }
@@ -172,16 +162,14 @@ export class JobsService {
 
     const { job, outboxId } = committed;
 
-    await this.publishNow(job, outboxId, correlationId);
+    await this.publisher.publishNow(job, outboxId, correlationId);
 
     return { job, replayed: false };
   }
 
-  // A job that names a file must name one of the caller's own that is really
-  // there — a client that submits before S3 has answered its upload learns so
-  // now, not from a dead letter. A replay of an import already accepted is let
-  // through even once its file has expired, so it is answered as the replay it
-  // is (D1); a different body under that key is still refused, by the hash.
+  // A replay of an import already accepted is let through even once its file
+  // has expired, so it is answered as the replay it is (D1); a different body
+  // under that key is still refused, by the hash.
   private async checkUpload(
     userId: string,
     idempotencyKey: string,
@@ -191,12 +179,7 @@ export class JobsService {
       return;
     }
 
-    const { key } = input.payload;
-
-    if (
-      key.startsWith(uploadPrefix(userId)) &&
-      (await this.storage.exists(key))
-    ) {
+    if (await isOwnUpload(this.storage, userId, input.payload.key)) {
       return;
     }
 
@@ -208,32 +191,6 @@ export class JobsService {
     if (!accepted) {
       throw new UploadNotFoundError();
     }
-  }
-
-  /**
-   * The direct path (§4.5): enqueues a job whose outbox row has just
-   * committed, at once rather than on the relay's next tick. Should anything
-   * here fail, the row stays unpublished and the relay delivers it instead.
-   */
-  async publishNow(job: Job, outboxId: bigint, correlationId: string) {
-    await this.queues
-      .named(queueFor(job.type))
-      .add(
-        job.type,
-        { jobId: job.id, correlationId },
-        jobOptions(job.id, outboxId, job.maxAttempts),
-      );
-
-    this.logger.log(`Enqueued job ${job.id} (${job.type})`);
-
-    // `publishedAt: null` in the filter: the relay may have published this
-    // row in the meantime, and its stamp is the one to keep.
-    await this.prisma.outbox.updateMany({
-      where: { id: outboxId, publishedAt: null },
-      data: { publishedAt: new Date() },
-    });
-
-    await this.events.jobUpdated(job);
   }
 
   /**
@@ -283,7 +240,7 @@ export class JobsService {
 
     const { job, outboxId } = requeued;
 
-    await this.publishNow(job, outboxId, correlationId);
+    await this.publisher.publishNow(job, outboxId, correlationId);
 
     return job;
   }
@@ -509,13 +466,14 @@ export class JobsService {
    */
   async findMany(
     userId: string,
-    { status, type, limit, cursor }: ListJobsQuery,
+    { status, type, pipelineId, limit, cursor }: ListJobsQuery,
   ) {
     const rows = await this.prisma.job.findMany({
       where: {
         userId,
         ...(status ? { status } : {}),
         ...(type ? { type } : {}),
+        ...(pipelineId ? { pipelineId } : {}),
         // Strictly after the cursor in (createdAt, id) order — the id breaks
         // ties, which a millisecond clock makes common.
         ...(cursor
