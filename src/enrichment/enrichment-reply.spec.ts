@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { checkReply, FIELD_MAX_LENGTH } from './enrichment-reply.js';
+import {
+  checkReply,
+  FIELD_MAX_LENGTH,
+  REPLY_FIELDS,
+} from './enrichment-reply.js';
+import { REPLY_SCHEMA } from './enrichment-prompt.js';
 
 const reply = (...items: unknown[]) => JSON.stringify({ items });
 
@@ -35,6 +40,19 @@ const verdicts = (text: string, skus: string[]) => {
     ]),
   );
 };
+
+// The fake never reads the schema the API holds Claude to: only this ties the
+// two together.
+describe('REPLY_SCHEMA', () => {
+  it('asks for every field the check reads, and requires each', () => {
+    const item = REPLY_SCHEMA.properties.items.items;
+
+    expect(Object.keys(item.properties).sort()).toEqual(
+      [...REPLY_FIELDS].sort(),
+    );
+    expect([...item.required].sort()).toEqual([...REPLY_FIELDS].sort());
+  });
+});
 
 describe('checkReply', () => {
   it('accepts an item with a listed category and short tags', () => {

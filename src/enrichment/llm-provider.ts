@@ -46,7 +46,8 @@ export const estimateCostUsd = (
   TOKENS_PER_PRICE_UNIT;
 
 /**
- * A language model asked for each product's category and tags (§6.3d). It
+ * A language model asked for each product's category, tags, attributes and
+ * copy (§6.3d). It
  * returns the model's text as it came: checking it is the caller's job, so
  * every provider is held to the same rules.
  *

@@ -56,6 +56,7 @@ export type ProductEnrichment =
   | { status: 'FAILED'; error: string | null };
 
 // What a failure leaves of an earlier answer, which was about older text.
+// Every field of an answer, or a later failure would leave one standing.
 const NO_ENRICHMENT = {
   category: null,
   tags: [],
@@ -68,7 +69,8 @@ const NO_ENRICHMENT = {
   seoTitle: null,
   seoDescription: null,
   generatedDescription: null,
-} satisfies Prisma.ProductUpdateManyMutationInput;
+} satisfies Record<keyof Enrichment, null | never[]> &
+  Prisma.ProductUpdateManyMutationInput;
 
 /** The text a product was enriched from, which its record is conditional on. */
 interface EnrichedFrom {

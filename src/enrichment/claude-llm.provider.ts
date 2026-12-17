@@ -98,7 +98,8 @@ const worstCaseOf = (sent: string[]) => ({
 });
 
 /**
- * Asks a Claude model for each product's category and tags (§6.3d). The
+ * Asks a Claude model for each product's category, tags, attributes and copy
+ * (§6.3d). The
  * reply's shape is constrained by a JSON schema, and the text comes back as it
  * was sent: the caller checks it, as it checks every provider's.
  *

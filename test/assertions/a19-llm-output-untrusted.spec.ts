@@ -88,7 +88,9 @@ describe('A19 · LLM output is untrusted input', () => {
       },
       LONG: {
         enrichmentStatus: 'FAILED',
-        enrichmentError: expect.stringMatching(/^seoTitle: .*60/),
+        enrichmentError: expect.stringMatching(
+          new RegExp(`^seoTitle: .*${FIELD_MAX_LENGTH.seoTitle}`),
+        ),
         category: null,
         tags: [],
       },
@@ -116,7 +118,9 @@ describe('A19 · LLM output is untrusted input', () => {
       LAMP: { status: 'FAILED', error: 'The reply was not JSON' },
       LONG: {
         status: 'FAILED',
-        error: expect.stringMatching(/^seoTitle: .*60/),
+        error: expect.stringMatching(
+          new RegExp(`^seoTitle: .*${FIELD_MAX_LENGTH.seoTitle}`),
+        ),
       },
       MUG: expect.objectContaining({
         status: 'READY',

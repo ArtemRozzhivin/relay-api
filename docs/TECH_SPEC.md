@@ -77,7 +77,7 @@ not. Off, a submit naming one is a `400` like any unknown type, and neither is i
 | `CHARGE` | Writes one row to the side-effect ledger, logs "charged". No gateway, no network | The job whose double-execution is observably wrong — the subject of A1/A3 |
 | `import.csv` | Reads a seller's uploaded CSV from S3 and upserts it as products, a checkpointed batch at a time; invalid rows go to an error report (§6.3b) | The first real job: long, resumable, partly failing (PB) |
 | `image.process` | Downloads the named products' images through the guarded downloader and stores three WebP sizes in S3 (§6.3c) | Untrusted URLs, and per-item failure inside one job (PC) |
-| `ai.enrich` | Asks a language model for each named product's category and tags, behind `LlmProvider`: a deterministic fake by default, with no key, or Claude when configured (§6.3d) | Output that cannot be trusted, a provider's 429, and a cost per job (PD) |
+| `ai.enrich` | Asks a language model for each named product's category, tags, attributes, SEO title and description, and a description where it has none, behind `LlmProvider`: a deterministic fake by default, with no key, or Claude when configured (§6.3d) | Output that cannot be trusted, a provider's 429, and a cost per job (PD) |
 | `pipeline.finalize` | Written by the server only, when a pipeline's last job finishes: sums what its jobs did into the pipeline's summary (§6.3e) | Fan-in: the parent that runs once, after every child (PE) |
 
 `MOCK` must `await`, never spin. A CPU-blocking processor starves the event loop, fails to renew
@@ -306,7 +306,7 @@ code it gives each item it sells), never by our `id`, so the SKU is the key an i
 | `gender` | `Gender?` | `male`, `female` or `unisex`: Google Shopping's values. A Postgres enum |
 | `ageGroup` | `AgeGroup?` | `adult`, `kids`, `toddler`, `infant` or `newborn`: Google Shopping's values. A Postgres enum |
 | `seoTitle` · `seoDescription` | `text?` | For a search result, at most 60 and 160 characters. Every product enriched since PK has both |
-| `generatedDescription` | `text?` | Written only for a product without a `description`, which it never replaces (D36) |
+| `generatedDescription` | `text?` | Written only for a product without a `description`, which it never replaces; at most 1 000 characters (D36) |
 | `createdAt` / `updatedAt` | `timestamptz(6)` | |
 
 **DB** `CHECK`: PK's nine columns are all `NULL` unless `READY`. Not set exactly when `READY`, as

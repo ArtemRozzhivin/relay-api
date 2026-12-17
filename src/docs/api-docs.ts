@@ -21,7 +21,7 @@ const limitRow = (what: string, limit: keyof PlanLimits) =>
 
 const DESCRIPTION = `
 Relay runs a seller's catalog work in the background: CSV imports, product images, AI
-categories and tags, and pipelines that chain them. A request is accepted at once and the work
+categories, tags, attributes and SEO copy, and pipelines that chain them. A request is accepted at once and the work
 runs after it — poll \`GET /jobs/{id}\` or \`GET /pipelines/{id}\` for how it goes.
 
 ## Signing in

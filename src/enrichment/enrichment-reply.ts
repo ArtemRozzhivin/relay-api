@@ -69,6 +69,16 @@ const itemSchema = z.object({
 
 export type Enrichment = Omit<z.infer<typeof itemSchema>, 'sku'>;
 
+/**
+ * Every field of an answer, as `checkReply` reads it. The schema the API holds
+ * the model to is tested against this list: the fake never reads that schema,
+ * so a field missing from it would pass every test and fail every product on
+ * the real model.
+ */
+export const REPLY_FIELDS = Object.keys(itemSchema.shape) as ReadonlyArray<
+  keyof z.infer<typeof itemSchema>
+>;
+
 export interface CheckedReply {
   answers: Map<string, Enrichment>;
   /** Why each requested sku without an answer has none. */
