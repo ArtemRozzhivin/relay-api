@@ -211,13 +211,15 @@ account's allowance either. The cost each request records (D.6) is added to `AiS
 transaction that records it on the job.
 
 **A request that timed out** may still have been answered, and billed, after the worker stopped
-waiting for it at 60 s. It is recorded at the most it could have cost: every byte sent read as a
-token, which more than covers what the API adds around them, and the reply's whole `max_tokens`,
+waiting for it at 60 s. It is recorded at the most it could have cost: every byte of text sent read
+as a token, which more than covers what the API adds around them, each photo at the 484 tokens its
+600 px side can cost, and the reply's whole `max_tokens`,
 16 000. At Sonnet's price that is up to about $0.25, some twenty batches' worth, and it keeps the budget a
 ceiling whatever Anthropic charges for the request. The job's tokens show that estimate.
 
 The check is a read, not a reservation. Requests already in flight finish and are paid, so the day
-can end over the budget by what the AI queue has in flight. At about $0.013 a batch that is cents.
+can end over the budget by what the AI queue has in flight. At about $0.013 a batch before PK, and
+some $0.03–0.05 with its fields and photos until K.9 measures it, that is cents.
 The Anthropic Console's monthly limit is the backstop for anything this misses. If it is ever hit,
 requests fail with the provider's error, and those batches dead-letter where they can be re-driven.
 

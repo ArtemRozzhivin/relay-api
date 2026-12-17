@@ -18,6 +18,7 @@ import { StorageService } from '../../src/storage/storage.service.js';
 import { productImageKey } from '../../src/storage/object-keys.js';
 import { hashEnrichmentInput } from '../../src/enrichment/enrichment-input.js';
 import { deleteProductImages } from '../support/product-images.js';
+import { anEnrichment } from '../support/enrichment.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import type { Prisma } from '../../src/generated/prisma/client.js';
 import { ProductsModule } from '../../src/products/products.module.js';
@@ -664,7 +665,7 @@ describe('the ai.enrich handler', () => {
         hashEnrichmentInput({
           name: 'Acme lamp',
           description: null,
-          photo: url('LAMP'),
+          photoUrl: url('LAMP'),
         }),
       );
     });
@@ -697,6 +698,42 @@ describe('the ai.enrich handler', () => {
       expect(sentPhotos(enrich.mock.calls[0])).toEqual({ LAMP: null });
       expect((await view(userId)).LAMP).toMatchObject({ status: 'READY' });
     });
+
+    // A job that started before the photo existed answers from the text; a
+    // newer one, made from the photo and paid for, must not be overwritten.
+    it.each(['READY', 'FAILED'] as const)(
+      'leaves to a newer answer made from the photo a product whose image was made while the model answered (%s)',
+      async (outcome) => {
+        const userId = await store([
+          'LAMP',
+          outcome === 'READY' ? 'Acme lamp' : 'Acme lamp [llm:malformed]',
+        ]);
+        const answer = llm.enrich.bind(llm);
+
+        vi.spyOn(llm, 'enrich').mockImplementationOnce(async (request) => {
+          await madeImage(userId, 'LAMP');
+          await products.recordEnrichmentReady(
+            userId,
+            await prisma.product.findFirstOrThrow({
+              where: { userId, sku: 'LAMP' },
+            }),
+            anEnrichment({ tags: ['newer'] }),
+          );
+
+          return answer(request);
+        });
+
+        expect(await run(userId, ['LAMP'])).toMatchObject({
+          enriched: 0,
+          failed: 0,
+          superseded: 1,
+        });
+        expect((await view(userId)).LAMP).toMatchObject({
+          status: 'READY',
+          tags: ['newer'],
+        });
+      },
+    );
 
     // One photo a model declines must not fail the products beside it.
     it('sends the corrective request without photos after a refusal', async () => {

@@ -1,6 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { CLAUDE_MODELS, type ClaudeModel } from './claude-models.js';
-import { MAX_PHOTO_TOKENS } from './enrichment-photo.js';
+import { photoTokensOf } from './enrichment-photo.js';
 import {
   ENRICHMENT_INSTRUCTIONS,
   REPLY_SCHEMA,
@@ -94,10 +94,10 @@ export interface ClaudeLlmOptions {
 // a token, since a token is at least one byte, which more than covers the few
 // tokens the API adds around them; each photo at the most its size can cost;
 // and every token the reply was allowed.
-const worstCaseOf = (sent: string[], photos: number) => ({
+const worstCaseOf = (sent: string[], photoTokens: number) => ({
   tokensIn:
     sent.reduce((bytes, text) => bytes + Buffer.byteLength(text), 0) +
-    photos * MAX_PHOTO_TOKENS,
+    photoTokens,
   tokensOut: MAX_TOKENS,
 });
 
@@ -193,7 +193,7 @@ export class ClaudeLlmProvider implements LlmProvider {
         throw new LlmTimeoutError(
           worstCaseOf(
             [ENRICHMENT_INSTRUCTIONS, listed, JSON.stringify(REPLY_SCHEMA)],
-            request.products.filter(({ photo }) => photo).length,
+            photoTokensOf(request.products),
           ),
           this.timeoutMs,
         );

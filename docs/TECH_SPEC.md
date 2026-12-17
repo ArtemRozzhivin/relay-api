@@ -823,9 +823,13 @@ file. A timed-out request counts each photo at its 484 tokens in its worst case.
 submitted on its own uses a photo that is ready and waits for none; in a pipeline, photos are made
 first (§6.3e).
 
-**Facts only from the text** (PK). What the text does not state is `null`, never guessed: no
-material, measurement, compatibility, certification or feature the text does not give, even about
-a product the model recognises, since an invented fact on a store's page misleads its buyers. The
+**Facts only from the text and the photo** (PK). What neither states or shows is `null`, never
+guessed: no material, measurement, compatibility, certification or feature they do not give, even
+about a product the model recognises, since an invented fact on a store's page misleads its
+buyers. A photo gives only what is visible, as above. **Text printed in a photo is never copied:**
+an answer holding a link, an email, a phone number (nine digits or more) or `<`/`>` that the
+product's own name and description do not hold is refused, and the corrective request says why —
+it would be published on the seller's page (`[llm:injected]`, A19). The
 SEO pair and the description are written in the language of the name. The generated description
 never goes in `description` (D36).
 
@@ -871,9 +875,11 @@ what it was enriched from — name, description and the version of the instructi
 hash matches and whose status is `READY` is skipped without a request, and counted as
 `alreadyReady`. A `FAILED` one is asked again: a model answers differently from one request to the
 next, and naming the sku again is how its owner asks. A `FAILED` is never written over a `READY`
-made from the same text: of two jobs racing on one product, the one that got an answer wins. The
-write is conditional on the row still
-holding the name and description that were sent, so an import that changed them meanwhile wins.
+made from the same input: of two jobs racing on one product, the one that got an answer wins. The
+write is conditional on the row still holding the name, description and image columns the job
+read — whether or not the answer was made from a photo — so an import that changed the text, or an
+image made or replaced meanwhile, wins: a job that started before the photo existed must not
+replace an answer a newer job made from it.
 The worker logs a line for each request to the model, under the job's id. _Built in D.3 and D.5._
 
 **Each job records its cost:** `tokensIn`, `tokensOut` and `estimatedCostUsd`, over all its
@@ -904,6 +910,7 @@ answered like any other. The assertion harness turns it on for the workers it st
 | `[llm:malformed-once]` | answers like that until the corrective request, which it answers correctly |
 | `[llm:off-taxonomy]` | gives that product `gadgets`, a category outside the list |
 | `[llm:overlong]` | gives that product an SEO title of 61 characters, one past the limit |
+| `[llm:injected]` | puts a link into that product's SEO description, as a model that copied text printed in a photo would |
 | `[llm:declines-photo]` | declines every request showing that product's photo, as a model may decline a picture, and answers one without it |
 | `[llm:busy]` | refuses the first request holding it with a 429 and a `Retry-After` of 1 s; per process |
 | `[llm:slow]` | answers every request holding it after 3 s, as a model under load does |
@@ -951,17 +958,19 @@ Billed to the key in `.env`: run by hand only, never in CI. _Built in J.1; the p
 **What it may spend** (PI, I.2; [BILLING_SPEC](BILLING_SPEC.md) B6). Before its first request a
 batch takes its products from the account's allowance for the month — 100 on Free, 5 000 on Pro
 — whole or not at all, through the `SideEffect` `<jobId>:quota` (D27), so a job is counted once
-however often it runs. Products already enriched for their text are not sent and not counted.
+however often it runs. Products already enriched for their text and photo are not sent and not
+counted.
 Before every request, the first and the corrective, the server's spend for the UTC day is
 compared with `AI_DAILY_BUDGET_USD`; each request's cost is added to it as it is added to its
 job. A batch either check refuses asks nothing: its products fail with the reason, which names
 the limit and when it resets, and are asked again the next time they are named.
 
 The corrective request names only the products that need it, each with its reason, and only the
-text the model needs — sku, name and description, never an id or the owner. A failure clears
-everything an earlier answer wrote: it was made from older text. In `GET /products`, each
-product's `enrichment` is `{ "status": "PENDING" }` until there is a conclusion for the text it
-has now — never enriched, or changed since — then `{ "status": "READY", "category", "tags",
+text the model needs — sku, name and description, and the photo where it is shown, never an id or
+the owner. A failure clears everything an earlier answer wrote: it was made from older input. In
+`GET /products`, each product's `enrichment` is `{ "status": "PENDING" }` until there is a
+conclusion for the text and photo it has now — never enriched, changed since, or given its photo
+since — then `{ "status": "READY", "category", "tags",
 "attributes": { "brand", "color", "material", "size", "gender", "ageGroup" }, "seo": { "title",
 "description" }, "generatedDescription" }` or `{ "status": "FAILED", "error" }`. A product whose
 owner has since given it a description reads `PENDING` until it is asked again, which leaves its
@@ -2268,7 +2277,7 @@ cases.
 | **A16** | **A hostile image URL reaches nothing private.** `http://localhost`, `http://169.254.169.254`, and a public DNS name resolving to a private address | All three rejected **after resolution, before connect**; the product fails, the batch does not | PC |
 | **A17** | **A permanent error does not burn the budget.** One batch: an image, a 404, a page, undecodable bytes, the metadata address | `attempts = 1` at `SUCCEEDED`; the four products `FAILED`, each with its reason; no backoff was waited (D31) | PC |
 | **A18** | **Image batches do not self-stall.** Five batches of 20 of the heaviest image the limits allow, at the worker's concurrency of 5, timed by a probe inside the real worker | Zero `stalled` events and every product `READY`; event-loop delay and Redis round trip under 1 s, against the 15 s a renewal may be late. All five batches running at one moment, read from the jobs' `startedAt` and `finishedAt` (one fewer per batch retried after a failed download), so the load was the concurrency's: at a concurrency of 2 it fails, 2 at once. A single 40 s main-thread freeze fails it with 5 stalls (D10) | PC |
-| **A19** | **LLM output is untrusted input.** The fake model answers one batch with a category outside the list, and another with cut-off JSON, the corrective request included | Both jobs `SUCCEEDED` on attempt 1. Nothing is written for those products: `enrichmentStatus = 'FAILED'` with the reason, no category, no tags, and the reason shown in `GET /products`; the other product in the batch is `READY`. No `category` in the table is outside the list | PD |
+| **A19** | **LLM output is untrusted input.** The fake model answers one batch with a category outside the list, an SEO title past its length and an SEO description holding a link the product's text does not give, and another with cut-off JSON, the corrective request included | Both jobs `SUCCEEDED` on attempt 1. Nothing is written for those products: `enrichmentStatus = 'FAILED'` with the reason, no category, no tags, and the reason shown in `GET /products`; the other product in the batch is `READY`. No `category` in the table is outside the list, no SEO title is too long, and no SEO description holds the link | PD, PK |
 | **A20** | **Rate limits slow the queue, not the jobs.** 4 `ai.enrich` jobs of one attempt each, queued before a worker running one at a time; the fake model answers the first with a 429 and a `Retry-After` of 1 s | Every job `SUCCEEDED` at `attempts = 1`, every product `READY`. No job started within the second after the 429, and every one within 3 s of it: the queue waited as long as the provider asked, not a limiter window. The busy job ran again first | PD |
 | **A21** | **Re-enrichment of unchanged products is free.** Enrich 3 products, enrich them again, then once more after one product's description changed | Every job `SUCCEEDED`. The worker's log holds one request to the model for the first job, **none** for the second, with `alreadyReady = 3`, and one about 1 product for the third. `modelUsage` shows the first job's cost, the second's as zero, and the third's below the first's | PD |
 | **A22** | **A failed child does not fail the pipeline.** A 45-product pipeline whose second enrichment batch finds the model down (`[llm:down]`) through every attempt; then the model is back and the batch is re-driven | The batch `DEAD_LETTERED` with `ATTEMPTS_EXHAUSTED`, its 20 products unenriched; its two siblings `SUCCEEDED`. The pipeline `COMPLETED_WITH_ERRORS`, `failedChildren = 1`, the summary counting 25 enriched; every job in a job status. The re-drive `SUCCEEDED` and every product is `READY`, while the pipeline row is unchanged and still has one finalize job | PE |
@@ -3511,6 +3520,7 @@ A spec line that survives contact with code should be **edited, not defended**.
 | 2026-10-28 | §9.2 — `job.updated` carries `progress`, and progress emits are throttled to one per job per 500 ms with the last one always sent. The window governs the database write too: one clock, one staleness window, and it also bounds the write amplification a client could ask for with `steps: 100`. A12b registered for both halves. |
 | 2026-10-28 | §5, §6.2, §9.2, D22 — `CANCELLED` and `cancelRequested` added, with `POST /jobs/:id/cancel`. The API may finish only a `QUEUED` job; a `RUNNING` one is finished by the worker when its handler stops at a boundary. The worker checks the flag before claiming, so a cancel never strands a job and a retry never re-runs a cancelled handler. A cancel of a job that already succeeded or was dead-lettered is `409 JOB_ALREADY_FINISHED`; only an already-cancelled job answers `202`. §4.3's `progress` row corrected to `<=`. |
 | 2026-10-28 | §6.2, §14, D11 — **decided**: `POST /jobs/retry` re-drives dead letters by type, error code and dead-letter window, one bounded batch per call, writing outbox rows in the same transaction so the relay publishes them. A5c registered. The dead-letter error codes are one list the worker's writes are checked against at compile time. |
+| 2026-12-17 | §6.3d, A19 — review of PK's photo (#28). An enrichment's write is conditional on all three image columns the job read, not only when the answer was made from a photo: a job that started before the photo existed no longer replaces an answer a newer one made from it. An answer holding a link, an email, a phone number or markup the product's own text does not is refused and asked again, and the instructions say never to copy text printed in a photo; `[llm:injected]` puts a link in, and A19 refuses it. The "$0.013 a batch" figures are marked as measured before PK, for K.9 to replace. |
 | 2026-12-17 | §4.7, §6.3d — `ai.enrich` is shown the product's photo (PK, K.7): the stored `medium` size, read by the worker and sent base64 after the list, under its sku, once `image.process` has made the sizes for the product's current URL. The instructions say what a photo may give — color, pattern, shape, visible parts — and never a material, size or brand. The image's URL joins the enrichment hash, so a photo made or replaced since reads as `PENDING`; a write about a photo is conditional on the image still being made for it. After a refusal the corrective request goes without photos. The version is 4. The fake tags a pictured product `pictured`, and `[llm:declines-photo]` declines a request showing that product's photo. |
 | 2026-12-17 | §4.7, §6.3d, D36 — `ai.enrich` reads more than a category (PK, K.1–K.6). Nine columns on `Product` — `brand`, `color`, `material`, `size`, the enums `gender` and `ageGroup`, `seoTitle`, `seoDescription` and `generatedDescription` — set only when `READY`, by one CHECK. The instructions ask for them from the product's text alone, with the facts-only rule; the reply's schema carries them, the check holds each length, and a description for a product that has its own is dropped. The generated description has a column of its own and never goes in `description` (D36). `GET /products` shows them under `attributes`, `seo` and `generatedDescription`. The enrichment version is 3, so every product is asked again the next time it is named. The fake answers each field, and `[llm:overlong]` makes it write an SEO title past its length, which A19 now refuses. |
 | 2026-12-15 | §14 — A18 proves its batches ran at once: the most of its five jobs running at one moment, from their `startedAt` and `finishedAt`, must be five, less one per batch retried. It had shown only that none stalled, which a worker running them one by one passes too. 5 at once locally in 22 s; a worker at concurrency 2 fails it. Parked by the review of 2026-11-24. |

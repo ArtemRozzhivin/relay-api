@@ -113,6 +113,7 @@ describe('FakeLlmProvider', () => {
     'off-taxonomy',
     'overlong',
     'declines-photo',
+    'injected',
   ])(
     'answers a name holding [llm:%s] like any other unless told to obey it',
     async (directive) => {

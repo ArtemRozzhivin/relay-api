@@ -26,8 +26,8 @@ import {
   type Enrichment,
 } from '../../../enrichment/enrichment-reply.js';
 import {
-  enrichmentPhoto,
-  isEnrichedForCurrentText,
+  enrichmentPhotoUrl,
+  isEnrichedForCurrentInput,
 } from '../../../products/product-state.js';
 import { ProductTally } from '../product-tally.js';
 import {
@@ -38,16 +38,6 @@ import { PLAN_NAMES } from '../../../billing/plans.js';
 import { RetryableJobError } from '../../../common/errors/app-error.js';
 
 type Target = Awaited<ReturnType<ProductsService['forEnrichment']>>[number];
-
-// What an answer is recorded as made from: the photo the product has ready,
-// even when the model was not shown it — its file gone, or the photo declined.
-// Asking again would meet the same file, or the same refusal.
-const sourceOf = ({ id, name, description, ...image }: Target) => ({
-  id,
-  name,
-  description,
-  photo: enrichmentPhoto(image),
-});
 
 const correctionFor = (problems: Map<string, string>) =>
   [...problems].map(([sku, problem]) => `${sku}: ${problem}`).join('\n');
@@ -86,12 +76,12 @@ export class AiEnrichJobHandler extends JobHandler<PayloadOf<'ai.enrich'>> {
     const requested = [...new Set(skus)];
     const found = await this.products.forEnrichment(context.userId, requested);
 
-    // READY for the text it has now: asking again would pay for an answer it
+    // READY for the text and photo it has now: asking again would pay for an answer it
     // already holds, which is what makes a re-run of an unchanged catalog
     // free (A21). A FAILED one is asked again: a model answers differently
     // from one request to the next, and naming the sku again is how its owner
     // asks.
-    const todo = found.filter((product) => !isEnrichedForCurrentText(product));
+    const todo = found.filter((product) => !isEnrichedForCurrentInput(product));
     const tally = new ProductTally(context.checkpoint, [
       'enriched',
       'failed',
@@ -103,13 +93,14 @@ export class AiEnrichJobHandler extends JobHandler<PayloadOf<'ai.enrich'>> {
       product: Target,
       outcome: { answer: Enrichment } | { problem: string },
     ) => {
-      // Recorded only while the product still has the text the model was
-      // given; an import that changed it meanwhile wins.
+      // Recorded only while the product still has the text and image columns
+      // it was read with: an import that changed them, or an image made
+      // meanwhile, wins.
       if ('answer' in outcome) {
         await tally.conclude(context, product.id, 'enriched', (tx) =>
           this.products.recordEnrichmentReady(
             context.userId,
-            sourceOf(product),
+            product,
             outcome.answer,
             tx,
           ),
@@ -118,7 +109,7 @@ export class AiEnrichJobHandler extends JobHandler<PayloadOf<'ai.enrich'>> {
         await tally.conclude(context, product.id, 'failed', (tx) =>
           this.products.recordEnrichmentFailed(
             context.userId,
-            sourceOf(product),
+            product,
             outcome.problem,
             tx,
           ),
@@ -141,7 +132,7 @@ export class AiEnrichJobHandler extends JobHandler<PayloadOf<'ai.enrich'>> {
       // Ready before this job got to it — not by any attempt of its own.
       alreadyReady: found.filter(
         (product) =>
-          isEnrichedForCurrentText(product) && !tally.has(product.id),
+          isEnrichedForCurrentInput(product) && !tally.has(product.id),
       ).length,
       notFound: requested.filter((sku) => !foundSkus.has(sku)),
     });
@@ -327,7 +318,7 @@ export class AiEnrichJobHandler extends JobHandler<PayloadOf<'ai.enrich'>> {
     context: JobContext,
     product: Target,
   ): Promise<EnrichmentPhoto | undefined> {
-    const url = enrichmentPhoto(product);
+    const url = enrichmentPhotoUrl(product);
 
     if (url === null) {
       return undefined;

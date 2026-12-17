@@ -364,8 +364,8 @@ describe('the product upsert', () => {
     it('leaves an enrichment READY for the same text', async () => {
       const userId = await store();
       await products.upsertBatch(userId, [row('A-1')]);
-      const { id, name, description } = (await catalog(userId))[0]!;
-      const from = { id, name, description, photo: null };
+      // The product as the job read it.
+      const from = (await catalog(userId))[0]!;
 
       expect(
         await products.recordEnrichmentReady(userId, from, anEnrichment()),
@@ -381,14 +381,10 @@ describe('the product upsert', () => {
     it('records a failure about an enrichment with no conclusion yet', async () => {
       const userId = await store();
       await products.upsertBatch(userId, [row('A-1')]);
-      const { id, name, description } = (await catalog(userId))[0]!;
+      const from = (await catalog(userId))[0]!;
 
       expect(
-        await products.recordEnrichmentFailed(
-          userId,
-          { id, name, description, photo: null },
-          'malformed',
-        ),
+        await products.recordEnrichmentFailed(userId, from, 'malformed'),
       ).toBe(true);
     });
   });

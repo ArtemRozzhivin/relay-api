@@ -19,4 +19,8 @@ const CLAUDE_PATCH = 28;
 /** The most input tokens one photo can cost, which a timed-out request counts. */
 export const MAX_PHOTO_TOKENS = Math.ceil(side / CLAUDE_PATCH) ** 2;
 
+/** The most the photos of `products` can cost, each at its most. */
+export const photoTokensOf = (products: readonly { photo?: unknown }[]) =>
+  products.filter(({ photo }) => photo !== undefined).length * MAX_PHOTO_TOKENS;
+
 export const PHOTO_MEDIA_TYPE = RENDERED_FORMAT.contentType;

@@ -35,6 +35,7 @@ describe('A19 · LLM output is untrusted input', () => {
         ['MUG', 'Stoneware Mug'],
         ['ODD', 'Odd Lamp [llm:off-taxonomy]'],
         ['LONG', 'Long Lamp [llm:overlong]'],
+        ['LINK', 'Linked Lamp [llm:injected]'],
         ['LAMP', 'Desk Lamp [llm:malformed]'],
       ].map(([sku, name]) => ({
         userId: account.id,
@@ -51,10 +52,10 @@ describe('A19 · LLM output is untrusted input', () => {
   it('fails only the products whose answer did not pass, on the first attempt', async () => {
     // Apart: a reply that is not JSON answers nothing, for every product in
     // its request.
-    expect(await enrich(['MUG', 'ODD', 'LONG'])).toMatchObject({
+    expect(await enrich(['MUG', 'ODD', 'LONG', 'LINK'])).toMatchObject({
       status: 'SUCCEEDED',
       attempts: 1,
-      result: { enriched: 1, failed: 2, superseded: 0 },
+      result: { enriched: 1, failed: 3, superseded: 0 },
     });
     expect(await enrich(['LAMP'])).toMatchObject({
       status: 'SUCCEEDED',
@@ -94,6 +95,15 @@ describe('A19 · LLM output is untrusted input', () => {
         category: null,
         tags: [],
       },
+      // A link its text does not give, as text printed in a photo would be.
+      LINK: {
+        enrichmentStatus: 'FAILED',
+        enrichmentError: expect.stringMatching(
+          /^seoDescription: holds a link, "deals\.example"/,
+        ),
+        category: null,
+        tags: [],
+      },
       LAMP: {
         enrichmentStatus: 'FAILED',
         enrichmentError: 'The reply was not JSON',
@@ -116,6 +126,10 @@ describe('A19 · LLM output is untrusted input', () => {
       ),
     ).toEqual({
       LAMP: { status: 'FAILED', error: 'The reply was not JSON' },
+      LINK: {
+        status: 'FAILED',
+        error: expect.stringMatching(/^seoDescription: holds a link/),
+      },
       LONG: {
         status: 'FAILED',
         error: expect.stringMatching(
@@ -142,6 +156,15 @@ describe('A19 · LLM output is untrusted input', () => {
     `;
 
     expect(outside).toEqual([{ count: 0 }]);
+  });
+
+  it('holds no SEO description with a link in it, in the whole table', async () => {
+    const linked = await harness.prisma.$queryRaw<{ count: number }[]>`
+      SELECT count(*)::int AS "count" FROM "Product"
+      WHERE "seoDescription" ~* 'deals\.example'
+    `;
+
+    expect(linked).toEqual([{ count: 0 }]);
   });
 
   it('holds no SEO title past its length, in the whole table', async () => {
