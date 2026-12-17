@@ -29,7 +29,8 @@ those claims has a test that kills real processes to prove it.
   and sums up what they did once the last one finishes.
 - **Limits per account.** Caps on unfinished jobs, one running pipeline, a store's products (500
   on Free, 5 000 on Pro) and 20 uploads a day, so one account cannot fill the queues or the bucket
-  for the others.
+  for the others; and no photos sent to the model for the rest of a day once it has refused five
+  of an account's, so one account cannot put the server's AI key at risk.
 - **API keys** for a seller's own scripts, with read and write scopes, and the reference at `/docs`.
 - **Plans.** Free and Pro, sold through Stripe in test mode: Checkout to subscribe, the Customer
   Portal to cancel ([BILLING_SPEC](docs/BILLING_SPEC.md)). Only Stripe's signed webhook changes a
@@ -127,7 +128,7 @@ The full list, with the SQL each test checks, is §14 of the
 | A release | About 4 minutes from a green CI to live: the images built in 3, the server switched in 55 s |
 | A restore | The server's nightly dump, 32 KB, into an empty database in 3 s, every table equal by count and checksum |
 | AI cost | $0.013 a batch of 20 products on Claude Sonnet before PK's fields and photos, which add at least $0.02 a batch; measured again in K.9 |
-| Tests | 1064: 466 unit, 548 integration and 50 assertions. 94% of lines and 88% of branches covered by the unit and integration tiers together |
+| Tests | 1067: 466 unit, 551 integration and 50 assertions. 94% of lines and 88% of branches covered by the unit and integration tiers together |
 
 The load figures come from k6 against _the box_: the API, two workers and Redis on two pinned
 cores and 4 GB, in Docker on a laptop ([§15.3](docs/TECH_SPEC.md#153-phase-10--written-2026-11-26)).

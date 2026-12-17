@@ -278,6 +278,9 @@ stays small because published rows fall out of the index.
   Redis, which this spec treats as disposable. Anything that must survive a Redis flush is a
   Postgres row.
 - **Attempt history.** `attempts` is a counter, not a log, in v1. Per-attempt rows are v2.
+- **Photo refusals.** How many of an account's requests with photos the model declined today
+  (§6.3d) is a Redis counter per account and UTC day, kept two days. Lost, it costs at most a few
+  more photos sent, so it needs no row.
 
 ### 4.7 `Product` — phase B
 
@@ -822,6 +825,15 @@ from the photo the product had: asking again would meet the same refusal or the 
 file. A timed-out request counts each photo at its 484 tokens in its worst case. An `ai.enrich`
 submitted on its own uses a photo that is ready and waits for none; in a pipeline, photos are made
 first (§6.3e).
+
+**Photos stop for an account the model keeps refusing.** Every account's photos go out under the
+server's one Anthropic key, and a key that keeps sending images a model refuses may be warned or
+suspended for every account. So once the model has declined five of an account's requests with
+photos in a UTC day (`PHOTO_REFUSALS_PER_DAY`), its products are asked from their text for the rest
+of that day, which the job's log says. A corrective request, sent without photos, never counts.
+The count is kept in Redis per account and day — disposable, as everything there is (§4.6): a
+count lost costs at most a few more photos. A product asked so is recorded as made from the photo
+it has, as one whose photo was declined is.
 
 **Facts only from the text and the photo** (PK). What neither states or shows is `null`, never
 guessed: no material, measurement, compatibility, certification or feature they do not give, even
@@ -3520,6 +3532,7 @@ A spec line that survives contact with code should be **edited, not defended**.
 | 2026-10-28 | §9.2 — `job.updated` carries `progress`, and progress emits are throttled to one per job per 500 ms with the last one always sent. The window governs the database write too: one clock, one staleness window, and it also bounds the write amplification a client could ask for with `steps: 100`. A12b registered for both halves. |
 | 2026-10-28 | §5, §6.2, §9.2, D22 — `CANCELLED` and `cancelRequested` added, with `POST /jobs/:id/cancel`. The API may finish only a `QUEUED` job; a `RUNNING` one is finished by the worker when its handler stops at a boundary. The worker checks the flag before claiming, so a cancel never strands a job and a retry never re-runs a cancelled handler. A cancel of a job that already succeeded or was dead-lettered is `409 JOB_ALREADY_FINISHED`; only an already-cancelled job answers `202`. §4.3's `progress` row corrected to `<=`. |
 | 2026-10-28 | §6.2, §14, D11 — **decided**: `POST /jobs/retry` re-drives dead letters by type, error code and dead-letter window, one bounded batch per call, writing outbox rows in the same transaction so the relay publishes them. A5c registered. The dead-letter error codes are one list the worker's writes are checked against at compile time. |
+| 2026-12-17 | §6.3d — photos stop for an account the model keeps refusing (review of #28). Once the model has declined five of an account's requests with photos in a UTC day, its products are asked from their text until the next day: every account's photos go out under the server's one key. Counted per account and day in Redis, which holds nothing that cannot be lost. |
 | 2026-12-17 | §6.3d, A19 — review of PK's photo (#28). An enrichment's write is conditional on all three image columns the job read, not only when the answer was made from a photo: a job that started before the photo existed no longer replaces an answer a newer one made from it. An answer holding a link, an email, a phone number or markup the product's own text does not is refused and asked again, and the instructions say never to copy text printed in a photo; `[llm:injected]` puts a link in, and A19 refuses it. The "$0.013 a batch" figures are marked as measured before PK, for K.9 to replace. |
 | 2026-12-17 | §4.7, §6.3d — `ai.enrich` is shown the product's photo (PK, K.7): the stored `medium` size, read by the worker and sent base64 after the list, under its sku, once `image.process` has made the sizes for the product's current URL. The instructions say what a photo may give — color, pattern, shape, visible parts — and never a material, size or brand. The image's URL joins the enrichment hash, so a photo made or replaced since reads as `PENDING`; a write about a photo is conditional on the image still being made for it. After a refusal the corrective request goes without photos. The version is 4. The fake tags a pictured product `pictured`, and `[llm:declines-photo]` declines a request showing that product's photo. |
 | 2026-12-17 | §4.7, §6.3d, D36 — `ai.enrich` reads more than a category (PK, K.1–K.6). Nine columns on `Product` — `brand`, `color`, `material`, `size`, the enums `gender` and `ageGroup`, `seoTitle`, `seoDescription` and `generatedDescription` — set only when `READY`, by one CHECK. The instructions ask for them from the product's text alone, with the facts-only rule; the reply's schema carries them, the check holds each length, and a description for a product that has its own is dropped. The generated description has a column of its own and never goes in `description` (D36). `GET /products` shows them under `attributes`, `seo` and `generatedDescription`. The enrichment version is 3, so every product is asked again the next time it is named. The fake answers each field, and `[llm:overlong]` makes it write an SEO title past its length, which A19 now refuses. |

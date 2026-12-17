@@ -14,6 +14,11 @@ import { S3Client } from '@aws-sdk/client-s3';
 import sharp from 'sharp';
 import { PrismaModule } from '../../src/prisma/prisma.module.js';
 import { StorageModule } from '../../src/storage/storage.module.js';
+import { RedisModule } from '../../src/redis/redis.module.js';
+import {
+  PHOTO_REFUSALS_PER_DAY,
+  PhotoRefusalsService,
+} from '../../src/enrichment/photo-refusals.service.js';
 import { StorageService } from '../../src/storage/storage.service.js';
 import { productImageKey } from '../../src/storage/object-keys.js';
 import { hashEnrichmentInput } from '../../src/enrichment/enrichment-input.js';
@@ -63,6 +68,7 @@ describe('the ai.enrich handler', () => {
   let handler: AiEnrichJobHandler;
   let allowance: AiAllowanceService;
   let storage: StorageService;
+  let refusals: PhotoRefusalsService;
   const s3 = new S3Client({ region: process.env.AWS_REGION });
   const bucket = process.env.S3_BUCKET!;
   const users: string[] = [];
@@ -169,12 +175,13 @@ describe('the ai.enrich handler', () => {
     moduleRef = await createTestModule({
       imports: [
         PrismaModule,
+        RedisModule,
         StorageModule,
         ProductsModule,
         EnrichmentModule,
         BillingModule,
       ],
-      providers: [AiEnrichJobHandler],
+      providers: [AiEnrichJobHandler, PhotoRefusalsService],
     });
     prisma = moduleRef.get(PrismaService);
     products = moduleRef.get(ProductsService);
@@ -182,6 +189,7 @@ describe('the ai.enrich handler', () => {
     handler = moduleRef.get(AiEnrichJobHandler);
     allowance = moduleRef.get(AiAllowanceService);
     storage = moduleRef.get(StorageService);
+    refusals = moduleRef.get(PhotoRefusalsService);
   });
 
   afterEach(() => vi.restoreAllMocks());
@@ -734,6 +742,62 @@ describe('the ai.enrich handler', () => {
         });
       },
     );
+
+    // Every account's photos go out under the server's one key, which a
+    // stream of refused images could get suspended for all of them.
+    describe("after the model declines an account's photos", () => {
+      const refuse = async (userId: string, times: number, at?: Date) => {
+        for (let n = 0; n < times; n += 1) {
+          await refusals.recordRefusal(userId, at);
+        }
+      };
+
+      it(`sends that account no photos for the rest of the day after ${PHOTO_REFUSALS_PER_DAY}, and other accounts theirs`, async () => {
+        const refused = await store(['LAMP', 'Acme lamp']);
+        const other = await store(['LAMP', 'Acme lamp']);
+
+        await madeImage(refused, 'LAMP');
+        await madeImage(other, 'LAMP');
+        await refuse(refused, PHOTO_REFUSALS_PER_DAY);
+
+        const enrich = vi.spyOn(llm, 'enrich');
+
+        await run(refused, ['LAMP']);
+        await run(other, ['LAMP']);
+
+        expect(sentPhotos(enrich.mock.calls[0])).toEqual({ LAMP: null });
+        expect(sentPhotos(enrich.mock.calls[1])).toEqual({
+          LAMP: expect.any(String),
+        });
+        // Answered from its text, and recorded as made from the photo it has,
+        // as a photo declined is (§6.3d).
+        expect((await view(refused)).LAMP).toMatchObject({ status: 'READY' });
+      });
+
+      it('counts a request with photos the model declined once, and its corrective request without them not at all', async () => {
+        const userId = await store(['ODD', 'Odd lamp [llm:declines-photo]']);
+
+        await madeImage(userId, 'ODD');
+        await run(userId, ['ODD']);
+        await refuse(userId, PHOTO_REFUSALS_PER_DAY - 2);
+
+        expect(await refusals.photosAllowed(userId)).toBe(true);
+
+        await refuse(userId, 1);
+
+        expect(await refusals.photosAllowed(userId)).toBe(false);
+      });
+
+      it("starts each UTC day's count afresh", async () => {
+        const userId = await store();
+        const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
+
+        await refuse(userId, PHOTO_REFUSALS_PER_DAY, yesterday);
+
+        expect(await refusals.photosAllowed(userId, yesterday)).toBe(false);
+        expect(await refusals.photosAllowed(userId)).toBe(true);
+      });
+    });
 
     // One photo a model declines must not fail the products beside it.
     it('sends the corrective request without photos after a refusal', async () => {

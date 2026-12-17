@@ -19,6 +19,10 @@ import {
   PHOTO_SIZE,
 } from '../../../enrichment/enrichment-photo.js';
 import { StorageService } from '../../../storage/storage.service.js';
+import {
+  PHOTO_REFUSALS_PER_DAY,
+  PhotoRefusalsService,
+} from '../../../enrichment/photo-refusals.service.js';
 import { productImageKey } from '../../../storage/object-keys.js';
 import {
   checkReply,
@@ -65,6 +69,7 @@ export class AiEnrichJobHandler extends JobHandler<PayloadOf<'ai.enrich'>> {
     private readonly products: ProductsService,
     private readonly allowance: AiAllowanceService,
     private readonly storage: StorageService,
+    private readonly refusals: PhotoRefusalsService,
   ) {
     super();
   }
@@ -248,12 +253,16 @@ export class AiEnrichJobHandler extends JobHandler<PayloadOf<'ai.enrich'>> {
         : `asking the model again about ${products.length} product(s), saying what was wrong${photos ? '' : ', without photos'}`,
     );
 
+    const showPhotos = photos && (await this.mayShowPhotos(context, products));
+
     // Only what the model needs: an id or an owner in the request would be
     // sent to the provider for nothing.
     const sent: EnrichmentInput[] = await Promise.all(
       products.map(async (product) => {
         const { sku, name, description } = product;
-        const photo = photos ? await this.photoOf(context, product) : undefined;
+        const photo = showPhotos
+          ? await this.photoOf(context, product)
+          : undefined;
 
         return { sku, name, description, ...(photo && { photo }) };
       }),
@@ -304,10 +313,32 @@ export class AiEnrichJobHandler extends JobHandler<PayloadOf<'ai.enrich'>> {
       estimatedCostUsd: estimateCostUsd(this.llm.price, reply),
     });
 
+    if (reply.declined !== undefined && sent.some(({ photo }) => photo)) {
+      await this.refusals.recordRefusal(context.userId);
+    }
+
     return {
       ...checkReply(reply, products),
       declined: reply.declined !== undefined,
     };
+  }
+
+  // Asked only when a product has a photo to show. An account whose requests
+  // with photos the model declined too often today is asked from its text.
+  private async mayShowPhotos(context: JobContext, products: Target[]) {
+    if (products.every((product) => enrichmentPhotoUrl(product) === null)) {
+      return false;
+    }
+
+    if (await this.refusals.photosAllowed(context.userId)) {
+      return true;
+    }
+
+    context.log(
+      `shows no photos: the model declined ${PHOTO_REFUSALS_PER_DAY} of this account's requests with photos today`,
+    );
+
+    return false;
   }
 
   /**
