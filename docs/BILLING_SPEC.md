@@ -218,8 +218,8 @@ as a token, which more than covers what the API adds around them, each photo at 
 ceiling whatever Anthropic charges for the request. The job's tokens show that estimate.
 
 The check is a read, not a reservation. Requests already in flight finish and are paid, so the day
-can end over the budget by what the AI queue has in flight. At about $0.013 a batch before PK, and
-some $0.03–0.05 with its fields and photos until K.9 measures it, that is cents.
+can end over the budget by what the AI queue has in flight. At $0.062 a batch of 20 with photos on
+Sonnet 5.5, measured (K.9), that is cents.
 The Anthropic Console's monthly limit is the backstop for anything this misses. If it is ever hit,
 requests fail with the provider's error, and those batches dead-letter where they can be re-driven.
 

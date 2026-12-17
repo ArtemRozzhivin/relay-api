@@ -128,7 +128,7 @@ The full list, with the SQL each test checks, is §14 of the
 | On the server | 100 of the heaviest images in 41 s on two Graviton vCPUs, with no stall |
 | A release | About 4 minutes from a green CI to live: the images built in 3, the server switched in 55 s |
 | A restore | The server's nightly dump, 32 KB, into an empty database in 3 s, every table equal by count and checksum |
-| AI cost | $0.013 a batch of 20 products on Claude Sonnet before PK's fields and photos, which add at least $0.02 a batch; measured again in K.9 |
+| AI cost | A batch of 20 products with photos: $0.062 on Claude Sonnet 5.5, $0.0038 on Haiku 5.5, in about 18 s; a full Pro store of 5 000 about $15.50 or $0.95 (K.9) |
 | Tests | 1074: 467 unit, 557 integration and 50 assertions. 94% of lines and 88% of branches covered by the unit and integration tiers together |
 
 The load figures come from k6 against _the box_: the API, two workers and Redis on two pinned
@@ -184,17 +184,20 @@ ANTHROPIC_API_KEY=...             # from console.anthropic.com; the worker reads
 AI_DAILY_BUDGET_USD=1             # the most the server spends on the model in a UTC day
 ```
 
-Every request is billed to that key: a batch of 20 products cost $0.013 with Sonnet, measured
-before PK, so a full store of 5 000 cost about $3.20 with Sonnet and $0.16 with Haiku. PK's longer
-answers and photos raise that — the photos alone by up to 20 × 484 tokens, about $0.02 a batch on
-Sonnet — so set `AI_DAILY_BUDGET_USD` at least 2.5 times higher than those figures suggest until
-K.9 measures it again. Two limits come before the
+Every request is billed to that key. A batch of 20 products with photos, measured on 2026-12-17,
+cost $0.062 on Sonnet 5.5 (12 579 tokens in, 3 689 out) and $0.0038 on Haiku 5.5, so a full
+store of 5 000 costs about $15.50 on Sonnet and $0.95 on Haiku; without photos, less. Set
+`AI_DAILY_BUDGET_USD` from those: $5 a day covers some 80 batches, 1 600 products, on Sonnet.
+Two limits come before the
 model is asked: each account's allowance for the month (100 products on Free, 5 000 on Pro), and
 `AI_DAILY_BUDGET_USD` for the whole server, which the worker needs with `claude`
 ([BILLING_SPEC](docs/BILLING_SPEC.md) B6). Set a spend limit on the key's account in the Anthropic
 Console as well, for anything they miss. `npm run test:live` checks the key and the
 setup: it asks the real model about three products, then runs a pipeline of 24 through the API and a
-worker, so it needs the stack running, as the assertions do. It costs about two cents.
+worker, so it needs the stack running, as the assertions do. It also measures PK on Sonnet and
+Haiku: products whose answers are known — a brand, a men's product, `Mug` alone, a color only the
+photo shows, a link printed in a photo — and a batch of 20 with photos, timed and priced. It costs
+about fifteen cents; `LIVE_REPORT=<file>` keeps the figures.
 
 ## Billing on your machine
 

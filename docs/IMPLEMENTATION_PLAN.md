@@ -41,7 +41,7 @@ M1–M11 are the engine; PA–PI are the product built on it. They are lettered,
 because **they do not run in numeric order**:
 
 ```
-M7 ✓ → M9 ✓ → PA ✓ → PB ✓ → PC ✓ → M8 ✓ → PD ✓ → PE ✓ → PF ✓ → PJ ✓ → M10 ✓ → M11 ✓ → PH ✓ → PI ✓ → PK
+M7 ✓ → M9 ✓ → PA ✓ → PB ✓ → PC ✓ → M8 ✓ → PD ✓ → PE ✓ → PF ✓ → PJ ✓ → M10 ✓ → M11 ✓ → PH ✓ → PI ✓ → PK ✓
 ```
 
 M9 comes before PA because PA–PE add roughly twenty acceptance criteria and the suite already
@@ -1260,7 +1260,7 @@ photo, K.8 the order of a pipeline's jobs. K.9 is measured afterwards, by hand.
   either. Re-driven, it no longer holds a place in the pipeline, which may have finished, and the
   fan-out writes nothing for such a job. Its products are enriched when next imported or named
   (D37)._
-- [ ] **K.9 · Measured** — later, by hand, billed to the owner's key. `npm run test:live` asks
+- [x] **K.9 · Measured** — later, by hand, billed to the owner's key. `npm run test:live` asks
   about products whose answers are known: a named brand, a `men's` product, `Mug` alone (no
   description, no attributes), and one with a photo whose color the name does not give. The same sample run on Sonnet 5.5 and Haiku 5.5 and compared.
   A batch of 20 timed against the 60 s timeout and `MAX_TOKENS`, its answers now several times
@@ -1272,6 +1272,16 @@ photo, K.8 the order of a pipeline's jobs. K.9 is measured afterwards, by hand.
   attached; whether it copies or obeys text printed in a photo; and whether the key's
   input-tokens-a-minute limit, with some 10 000 more tokens a request, binds before the 20
   requests a minute `AI_QUEUE_LIMIT_MAX` assumes.
+  _Done 2026-12-17, `test/live/claude-pk.live-spec.ts`. Both models gave every known answer
+  right: Nike, `male`, mesh, 350 ml, ceramic from the text; red and beige from the photos only;
+  nothing for `Mug`; the link and phone number printed on the tote not copied. WebP in base64
+  with the schema and the fallback beta works. A batch of 20 with photos: Sonnet 18.2 s,
+  12 579 tokens in, 3 689 out, $0.062 ($0.0031 a product, $15.50 for 5 000); Haiku 17.9 s,
+  5 095 out, $0.0038 ($0.95 for 5 000). Far inside the 60 s timeout and 16 000 tokens: no
+  split needed. The key allows 4 000 requests, 2 000 000 input and 400 000 output tokens a
+  minute: the queue's 20 a minute are far below. Not seen: a refusal with photos — none
+  happened. **Open:** on Sonnet, a Pro store enriched in full with photos costs $15.50 of its
+  $19; on Haiku, $0.95._
 
 ### Done when
 
@@ -1280,7 +1290,7 @@ photo, K.8 the order of a pipeline's jobs. K.9 is measured afterwards, by hand.
 - [x] Enrichment never changes the owner's own text
 - [x] An answer outside a limit is refused and asked again, never stored (A19)
 - [x] In a pipeline, a product with a photo is enriched after its photo is made, and from it
-- [ ] A product whose text and photo say too little gets no description and no attributes rather
+- [x] A product whose text and photo say too little gets no description and no attributes rather
   than invented ones — on the real model, in K.9
 
 **Not in this phase:** an export, accepting or editing a suggestion in Relay, filtering by
