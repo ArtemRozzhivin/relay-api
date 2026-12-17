@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CATEGORIES } from './taxonomy.js';
 import { FakeLlmProvider, SLOW_REPLY_MS } from './fake-llm.provider.js';
+import { checkReply } from './enrichment-reply.js';
+import { MAX_PHOTO_TOKENS } from './enrichment-photo.js';
 import {
   LlmRateLimitError,
   LlmUnavailableError,
@@ -22,7 +24,10 @@ const mug = product('MUG-1', 'Stoneware Mug');
 const itemsOf = (text: string) =>
   (
     JSON.parse(text) as {
-      items: { sku: string; category: string; tags: string[] }[];
+      items: ({ sku: string; category: string; tags: string[] } & Record<
+        string,
+        unknown
+      >)[];
     }
   ).items;
 
@@ -100,7 +105,16 @@ describe('FakeLlmProvider', () => {
 
   // The default, and production's only setting: a directive in a name any
   // account writes must not let that account fail the model for everyone.
-  it.each(['busy', 'down', 'slow', 'malformed', 'off-taxonomy'])(
+  it.each([
+    'busy',
+    'down',
+    'slow',
+    'malformed',
+    'off-taxonomy',
+    'overlong',
+    'declines-photo',
+    'injected',
+  ])(
     'answers a name holding [llm:%s] like any other unless told to obey it',
     async (directive) => {
       const started = Date.now();
@@ -109,12 +123,88 @@ describe('FakeLlmProvider', () => {
       });
 
       expect(itemsOf(text)).toEqual([
-        { sku: 'X-1', category: expect.any(String), tags: ['lamp'] },
+        expect.objectContaining({
+          sku: 'X-1',
+          category: expect.any(String),
+          tags: ['lamp'],
+          seoTitle: expect.stringMatching(/^lamp \| /),
+        }),
       ]);
       expect(CATEGORIES).toContain(itemsOf(text)[0]!.category);
       expect(Date.now() - started).toBeLessThan(SLOW_REPLY_MS);
     },
   );
+
+  it('reads attributes only from words its name holds, and describes only a product without a description', async () => {
+    const { text } = await new FakeLlmProvider(OBEYING).enrich({
+      products: [
+        product('SHIRT-2', "Acme men's black cotton shirt XL"),
+        { ...product('SHIRT-3', 'Acme shirt'), description: 'Our own words.' },
+        product('MUG-2', 'Mug'),
+      ],
+    });
+    const [described, own, bare] = itemsOf(text);
+
+    expect(described).toMatchObject({
+      brand: 'acme',
+      color: 'black',
+      material: 'cotton',
+      size: 'XL',
+      gender: 'male',
+      ageGroup: null,
+      generatedDescription: expect.stringContaining('black cotton shirt'),
+    });
+    expect(own).toMatchObject({ generatedDescription: null });
+    expect(bare).toMatchObject({
+      brand: null,
+      color: null,
+      generatedDescription: null,
+      seoTitle: expect.stringMatching(/^mug \| /),
+    });
+  });
+
+  it('answers a product named [llm:overlong] with an SEO title one character too long, which the check refuses', async () => {
+    const request = {
+      products: [product('LONG-1', 'Lamp [llm:overlong]'), mug],
+    };
+    const reply = await new FakeLlmProvider(OBEYING).enrich(request);
+
+    const { answers, problems } = checkReply(reply, request.products);
+
+    expect([...answers.keys()]).toEqual(['MUG-1']);
+    expect(problems.get('LONG-1')).toMatch(/^seoTitle: /);
+  });
+
+  it('tags a product shown with a photo, and counts the photo at its most', async () => {
+    const photo = {
+      mediaType: 'image/webp',
+      data: 'x'.repeat(40_000),
+    } as const;
+    const fake = new FakeLlmProvider(OBEYING);
+
+    const plain = await fake.enrich({ products: [mug] });
+    const pictured = await fake.enrich({ products: [{ ...mug, photo }] });
+
+    expect(itemsOf(pictured.text)[0]!.tags).toEqual([
+      'stoneware',
+      'mug',
+      'pictured',
+    ]);
+    expect(pictured.tokensIn - plain.tokensIn).toBe(MAX_PHOTO_TOKENS);
+  });
+
+  it('declines a request showing a photo of a product named [llm:declines-photo], and answers it without', async () => {
+    const photo = { mediaType: 'image/webp', data: 'UklGRg==' } as const;
+    const odd = product('ODD-1', 'Lamp [llm:declines-photo]');
+    const fake = new FakeLlmProvider(OBEYING);
+
+    expect(
+      await fake.enrich({ products: [{ ...odd, photo }, mug] }),
+    ).toMatchObject({ text: '', declined: 'general_harms', tokensOut: 0 });
+    expect(
+      itemsOf((await fake.enrich({ products: [odd, mug] })).text),
+    ).toHaveLength(2);
+  });
 
   it('refuses [llm:busy] as a 429 once, then answers it', async () => {
     const fake = new FakeLlmProvider(OBEYING);

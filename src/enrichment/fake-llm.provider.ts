@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { CATEGORIES } from './taxonomy.js';
+import { FIELD_MAX_LENGTH } from './enrichment-reply.js';
+import { photoTokensOf } from './enrichment-photo.js';
 import {
   LlmRateLimitError,
   LlmUnavailableError,
@@ -36,6 +38,38 @@ const tagsOf = (name: string) =>
   ].slice(0, 3);
 
 const tokens = (text: string) => Math.ceil(text.length / CHARACTERS_PER_TOKEN);
+
+// A photo is counted at the most it could cost, not by its base64.
+const tokensOf = ({ products, ...request }: LlmRequest) =>
+  tokens(
+    JSON.stringify({
+      products: products.map(({ photo: _photo, ...product }) => product),
+      ...request,
+    }),
+  ) + photoTokensOf(products);
+
+const wordsOf = (name: string) =>
+  name.replace(DIRECTIVE, '').toLowerCase().split(/\s+/).filter(Boolean);
+
+// A word from a short list, or nothing: like a real model, the fake gives an
+// attribute only when the name states it.
+const firstOf = (words: string[], known: readonly string[]) =>
+  words.find((word) => known.includes(word)) ?? null;
+
+const COLORS = ['black', 'white', 'red', 'blue', 'green', 'grey', 'navy'];
+const MATERIALS = ['cotton', 'leather', 'wool', 'linen', 'steel', 'oak'];
+const SIZES = ['xs', 's', 'm', 'l', 'xl', 'xxl'];
+
+const genderOf = (words: string[]) =>
+  words.includes("men's")
+    ? 'male'
+    : words.includes("women's")
+      ? 'female'
+      : words.includes('unisex')
+        ? 'unisex'
+        : null;
+
+const fit = (text: string, max: number) => text.slice(0, max).trim();
 
 export interface FakeLlmOptions {
   /**
@@ -88,13 +122,19 @@ export class FakeLlmProvider implements LlmProvider {
       await sleep(SLOW_REPLY_MS);
     }
 
+    // Declined as a real model may decline a photo: the whole request.
+    if (this.holding(request, 'declines-photo').some(({ photo }) => photo)) {
+      return {
+        text: '',
+        tokensIn: tokensOf(request),
+        tokensOut: 0,
+        declined: 'general_harms',
+      };
+    }
+
     const text = this.answer(request);
 
-    return {
-      text,
-      tokensIn: tokens(JSON.stringify(request)),
-      tokensOut: tokens(text),
-    };
+    return { text, tokensIn: tokensOf(request), tokensOut: tokens(text) };
   }
 
   private directivesOf(product: EnrichmentInput) {
@@ -112,13 +152,43 @@ export class FakeLlmProvider implements LlmProvider {
   }
 
   private answer(request: LlmRequest) {
-    const items = request.products.map((product) => ({
-      sku: product.sku,
-      category: this.directivesOf(product).has('off-taxonomy')
+    const items = request.products.map((product) => {
+      const directives = this.directivesOf(product);
+      const words = wordsOf(product.name);
+      const name = words.length > 0 ? words.join(' ') : product.sku;
+      const category = directives.has('off-taxonomy')
         ? 'gadgets'
-        : categoryOf(product.sku),
-      tags: tagsOf(product.name),
-    }));
+        : categoryOf(product.sku);
+
+      return {
+        sku: product.sku,
+        category,
+        // So a test can tell the photo was seen.
+        tags: [...tagsOf(product.name), ...(product.photo ? ['pictured'] : [])],
+        brand: words.length > 1 ? fit(words[0], FIELD_MAX_LENGTH.brand) : null,
+        color: firstOf(words, COLORS),
+        material: firstOf(words, MATERIALS),
+        size: firstOf(words, SIZES)?.toUpperCase() ?? null,
+        gender: genderOf(words),
+        ageGroup: words.includes('kids') ? 'kids' : null,
+        seoTitle: directives.has('overlong')
+          ? 'x'.repeat(FIELD_MAX_LENGTH.seoTitle + 1)
+          : fit(`${name} | ${category}`, FIELD_MAX_LENGTH.seoTitle),
+        // As a model that copied a link printed in the photo would.
+        seoDescription: directives.has('injected')
+          ? `Buy ${category} at deals.example`
+          : fit(`Buy ${name} in ${category}.`, FIELD_MAX_LENGTH.seoDescription),
+        // As the instructions ask: only for a product with no description,
+        // and not from a one-word name, which says too little.
+        generatedDescription:
+          product.description === null && words.length > 1
+            ? fit(
+                `${name}, from our ${category} range.`,
+                FIELD_MAX_LENGTH.generatedDescription,
+              )
+            : null,
+      };
+    });
     const json = JSON.stringify({ items });
 
     const malformed =

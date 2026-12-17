@@ -11,6 +11,7 @@ import type { ListProductsQuery } from './products.schema.js';
 import { hashEnrichmentInput } from '../enrichment/enrichment-input.js';
 import type { Enrichment } from '../enrichment/enrichment-reply.js';
 import {
+  enrichmentSourceOf,
   enrichmentState,
   imageState,
   type Conclusion,
@@ -39,18 +40,53 @@ export type ProductImage =
   | ({ status: 'READY' } & Record<ImageSize, string>)
   | { status: 'FAILED'; error: string | null };
 
+/** What ai.enrich read from a product, as a client sees it (§6.3d). */
+export type EnrichmentView = Pick<Enrichment, 'category' | 'tags'> & {
+  attributes: Pick<
+    Enrichment,
+    'brand' | 'color' | 'material' | 'size' | 'gender' | 'ageGroup'
+  >;
+  seo: { title: string; description: string };
+  generatedDescription: string | null;
+};
+
 /** A product's enrichment as a client sees it. */
 export type ProductEnrichment =
   | { status: 'PENDING' }
-  | ({ status: 'READY' } & Enrichment)
+  | ({ status: 'READY' } & EnrichmentView)
   | { status: 'FAILED'; error: string | null };
 
-/** The text a product was enriched from, which its record is conditional on. */
-interface EnrichedFrom {
-  id: string;
-  name: string;
-  description: string | null;
-}
+// What a failure leaves of an earlier answer, which was about older text.
+// Every field of an answer, or a later failure would leave one standing.
+const NO_ENRICHMENT = {
+  category: null,
+  tags: [],
+  brand: null,
+  color: null,
+  material: null,
+  size: null,
+  gender: null,
+  ageGroup: null,
+  seoTitle: null,
+  seoDescription: null,
+  generatedDescription: null,
+} satisfies Record<keyof Enrichment, null | never[]> &
+  Prisma.ProductUpdateManyMutationInput;
+
+// What a product's image and enrichment states are read from (product-state).
+const STATE_COLUMNS = {
+  sku: true,
+  name: true,
+  description: true,
+  imageUrl: true,
+  imageStatus: true,
+  imageSourceUrl: true,
+  enrichmentStatus: true,
+  enrichmentInputHash: true,
+} satisfies Prisma.ProductSelect;
+
+/** What a product was enriched from, which its record is conditional on. */
+type EnrichedFrom = { id: string } & Parameters<typeof enrichmentSourceOf>[0];
 
 /** One product as an import writes it, after its row has been validated. */
 export interface ProductRow {
@@ -202,16 +238,7 @@ export class ProductsService {
   forPipeline(userId: string, skus: string[]) {
     return this.prisma.product.findMany({
       where: { userId, sku: { in: skus } },
-      select: {
-        sku: true,
-        name: true,
-        description: true,
-        enrichmentStatus: true,
-        enrichmentInputHash: true,
-        imageUrl: true,
-        imageStatus: true,
-        imageSourceUrl: true,
-      },
+      select: STATE_COLUMNS,
     });
   }
 
@@ -223,22 +250,20 @@ export class ProductsService {
   forEnrichment(userId: string, skus: string[]) {
     return this.prisma.product.findMany({
       where: { userId, sku: { in: skus } },
-      select: {
-        id: true,
-        sku: true,
-        name: true,
-        description: true,
-        enrichmentStatus: true,
-        enrichmentInputHash: true,
-      },
+      select: { id: true, ...STATE_COLUMNS },
       orderBy: { sku: 'asc' },
     });
   }
 
   /**
-   * Records a product's category and tags — only while it still has the name
-   * and description they were made from. An import that changed either
-   * meanwhile wins: the answer is about text the product no longer has.
+   * Records what the model read from a product — only while it still has the
+   * name, description and image columns it was read with. An import that
+   * changed its text, or an image made or replaced meanwhile, wins: the answer
+   * is about a product that is no longer there, and a newer job may already
+   * have answered about the one that is. Recorded as made from the photo the
+   * product had ready, even when the model was not shown it — its file gone,
+   * or the photo declined: asking again would meet the same file or refusal.
+   * Never writes `description`: a generated one has its own column (D36).
    *
    * @param client the transaction the job's tally is written in, so the
    * product and its count commit together.
@@ -247,23 +272,22 @@ export class ProductsService {
   recordEnrichmentReady(
     userId: string,
     product: EnrichedFrom,
-    { category, tags }: Enrichment,
+    enrichment: Enrichment,
     client: Prisma.TransactionClient = this.prisma,
   ) {
     return this.recordEnrichment(client, userId, product, {
       enrichmentStatus: 'READY',
       enrichmentError: null,
-      category,
-      tags,
+      ...enrichment,
     });
   }
 
   /**
    * Records that the model gave no usable answer for a product, and why, under
    * the same condition as `recordEnrichmentReady`, and never over a READY
-   * answer made from the same text: of two jobs that raced on one product, the
+   * answer made from the same input: of two jobs that raced on one product, the
    * one that got an answer wins. `error` is shown to the product's owner.
-   * Clears any earlier category and tags, which were made from older text.
+   * Clears everything an earlier answer wrote, which was about older text.
    *
    * @returns whether it was recorded.
    */
@@ -276,24 +300,31 @@ export class ProductsService {
     return this.recordEnrichment(client, userId, product, {
       enrichmentStatus: 'FAILED',
       enrichmentError: error,
-      category: null,
-      tags: [],
+      ...NO_ENRICHMENT,
     });
   }
 
   private async recordEnrichment(
     client: Prisma.TransactionClient,
     userId: string,
-    { id, name, description }: EnrichedFrom,
+    product: EnrichedFrom,
     data: Prisma.ProductUpdateManyMutationInput,
   ) {
-    const inputHash = hashEnrichmentInput({ name, description });
+    const { id, name, description, imageUrl, imageSourceUrl, imageStatus } =
+      product;
+    const inputHash = hashEnrichmentInput(enrichmentSourceOf(product));
     const { count } = await client.product.updateMany({
       where: {
         id,
         userId,
         name,
         description,
+        // All three, whether or not the answer was made from a photo: one made
+        // without, by a job that started before the image was, must not
+        // replace an answer a newer job made from it.
+        imageUrl,
+        imageSourceUrl,
+        imageStatus,
         ...(data.enrichmentStatus === 'FAILED'
           ? {
               OR: notReady(
@@ -348,6 +379,15 @@ export class ProductsService {
     enrichmentError,
     category,
     tags,
+    brand,
+    color,
+    material,
+    size,
+    gender,
+    ageGroup,
+    seoTitle,
+    seoDescription,
+    generatedDescription,
     ...product
   }: Product) {
     let image: ProductImage | null = null;
@@ -381,6 +421,8 @@ export class ProductsService {
     let enrichment: ProductEnrichment;
     const enrichmentNow = enrichmentState({
       ...product,
+      imageStatus,
+      imageSourceUrl,
       enrichmentStatus,
       enrichmentInputHash,
     });
@@ -390,7 +432,16 @@ export class ProductsService {
     } else if (enrichmentNow === 'FAILED') {
       enrichment = { status: 'FAILED', error: enrichmentError };
     } else {
-      enrichment = { status: 'READY', category: category!, tags };
+      // READY for the text it has now means asked since PK, whose every
+      // answer has a category and the SEO pair.
+      enrichment = {
+        status: 'READY',
+        category: category!,
+        tags,
+        attributes: { brand, color, material, size, gender, ageGroup },
+        seo: { title: seoTitle!, description: seoDescription! },
+        generatedDescription,
+      };
     }
 
     return { ...product, image, enrichment };

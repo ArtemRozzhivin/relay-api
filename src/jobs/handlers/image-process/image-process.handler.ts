@@ -18,7 +18,11 @@ import { renderSizes } from '../../../images/image-variants.js';
 import { RENDERED_FORMAT } from '../../../images/image-output.js';
 import { RetryableJobError } from '../../../common/errors/app-error.js';
 import { describeError } from '../../../common/errors/describe-error.js';
-import { hasImageForCurrentUrl } from '../../../products/product-state.js';
+import {
+  hasImageForCurrentUrl,
+  isEnrichedForCurrentInput,
+} from '../../../products/product-state.js';
+import { enrichBatches } from '../enrich-batches.js';
 import { ProductTally } from '../product-tally.js';
 
 // What a seller uploads and sharp decodes, with the older names some servers
@@ -160,6 +164,13 @@ export class ImageProcessJobHandler extends JobHandler<
       );
     }
 
+    // Last, once every image of the batch is concluded: its products are
+    // enriched with their photos, or from their text where none could be made
+    // (K.8). Not counted in the result, as the import's are not.
+    if (context.pipelineId !== null) {
+      await context.fanOut(await this.toEnrich(context.userId, requested));
+    }
+
     const foundSkus = new Set(found.map(({ sku }) => sku));
 
     return {
@@ -180,6 +191,18 @@ export class ImageProcessJobHandler extends JobHandler<
       withoutImage: countWithoutImage(found),
       notFound: requested.filter((sku) => !foundSkus.has(sku)),
     };
+  }
+
+  // Read again after the images: a photo made just now changes what a product
+  // is enriched from, so one enriched before it reads as not enriched now.
+  private async toEnrich(userId: string, skus: string[]) {
+    const products = await this.products.forEnrichment(userId, skus);
+
+    return enrichBatches(
+      products
+        .filter((product) => !isEnrichedForCurrentInput(product))
+        .map(({ sku }) => sku),
+    );
   }
 
   /**

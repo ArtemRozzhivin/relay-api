@@ -9,7 +9,21 @@ import {
   vi,
 } from 'vitest';
 import type { TestingModule } from '@nestjs/testing';
+import { Readable } from 'node:stream';
+import { S3Client } from '@aws-sdk/client-s3';
+import sharp from 'sharp';
 import { PrismaModule } from '../../src/prisma/prisma.module.js';
+import { StorageModule } from '../../src/storage/storage.module.js';
+import { RedisModule } from '../../src/redis/redis.module.js';
+import {
+  PHOTO_REFUSALS_PER_DAY,
+  PhotoRefusalsService,
+} from '../../src/enrichment/photo-refusals.service.js';
+import { StorageService } from '../../src/storage/storage.service.js';
+import { productImageKey } from '../../src/storage/object-keys.js';
+import { hashEnrichmentInput } from '../../src/enrichment/enrichment-input.js';
+import { deleteProductImages } from '../support/product-images.js';
+import { anEnrichment } from '../support/enrichment.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import type { Prisma } from '../../src/generated/prisma/client.js';
 import { ProductsModule } from '../../src/products/products.module.js';
@@ -25,6 +39,7 @@ import {
   type LlmRequest,
 } from '../../src/enrichment/llm-provider.js';
 import { CATEGORIES } from '../../src/enrichment/taxonomy.js';
+import { REPLY_FIELDS } from '../../src/enrichment/enrichment-reply.js';
 import { AiEnrichJobHandler } from '../../src/jobs/handlers/ai-enrich/ai-enrich.handler.js';
 import { JobRateLimitedError } from '../../src/jobs/engine/job-handler.js';
 import { recordingContext } from '../../src/jobs/engine/job-context.fixture.js';
@@ -52,6 +67,10 @@ describe('the ai.enrich handler', () => {
   let llm: LlmProvider;
   let handler: AiEnrichJobHandler;
   let allowance: AiAllowanceService;
+  let storage: StorageService;
+  let refusals: PhotoRefusalsService;
+  const s3 = new S3Client({ region: process.env.AWS_REGION });
+  const bucket = process.env.S3_BUCKET!;
   const users: string[] = [];
   // Each store's job, for the rows that refer to it: the allowance's
   // SideEffect. Runs on one store are attempts of one job unless a test makes
@@ -61,16 +80,19 @@ describe('the ai.enrich handler', () => {
   const newJob = async (userId: string) =>
     (await seedJob(prisma, { userId, type: 'ai.enrich', payload: {} })).id;
 
-  const store = async (...names: [sku: string, name: string][]) => {
+  const store = async (
+    ...names: [sku: string, name: string, description?: string][]
+  ) => {
     const userId = await createThrowawayUser(prisma, 'enrich');
 
     users.push(userId);
     jobs.set(userId, await newJob(userId));
     await prisma.product.createMany({
-      data: names.map(([sku, name]) => ({
+      data: names.map(([sku, name, description = null]) => ({
         userId,
         sku,
         name,
+        description,
         priceCents: 100,
         currency: 'EUR',
       })),
@@ -111,6 +133,34 @@ describe('the ai.enrich handler', () => {
       ]),
     );
 
+  // PK's columns, as stored.
+  const SHOWN_APART: readonly string[] = [
+    'sku',
+    'category',
+    'tags',
+    'generatedDescription',
+  ];
+
+  const written = async (userId: string) =>
+    Object.fromEntries(
+      (
+        await prisma.product.findMany({
+          where: { userId },
+          orderBy: { sku: 'asc' },
+        })
+      ).map((product) => [
+        product.sku,
+        {
+          description: product.description,
+          generatedDescription: product.generatedDescription,
+          // Every other field of an answer, however many there come to be.
+          others: REPLY_FIELDS.filter(
+            (field) => !SHOWN_APART.includes(field),
+          ).map((field) => product[field as keyof typeof product]),
+        },
+      ]),
+    );
+
   const view = async (userId: string) =>
     Object.fromEntries(
       (await products.findMany(userId, { limit: 20 })).items.map((product) => [
@@ -123,19 +173,31 @@ describe('the ai.enrich handler', () => {
     // These cases make the fake fail through product names.
     vi.stubEnv('FAKE_LLM_DIRECTIVES', 'true');
     moduleRef = await createTestModule({
-      imports: [PrismaModule, ProductsModule, EnrichmentModule, BillingModule],
-      providers: [AiEnrichJobHandler],
+      imports: [
+        PrismaModule,
+        RedisModule,
+        StorageModule,
+        ProductsModule,
+        EnrichmentModule,
+        BillingModule,
+      ],
+      providers: [AiEnrichJobHandler, PhotoRefusalsService],
     });
     prisma = moduleRef.get(PrismaService);
     products = moduleRef.get(ProductsService);
     llm = moduleRef.get(LLM_PROVIDER);
     handler = moduleRef.get(AiEnrichJobHandler);
     allowance = moduleRef.get(AiAllowanceService);
+    storage = moduleRef.get(StorageService);
+    refusals = moduleRef.get(PhotoRefusalsService);
   });
 
   afterEach(() => vi.restoreAllMocks());
 
   afterAll(async () => {
+    await Promise.all(
+      users.map((userId) => deleteProductImages(s3, bucket, userId)),
+    );
     await deleteUsers(prisma, users);
     await moduleRef?.close();
     vi.unstubAllEnvs();
@@ -158,16 +220,77 @@ describe('the ai.enrich handler', () => {
     });
     expect(enrich).toHaveBeenCalledOnce();
     expect(await view(userId)).toEqual({
-      MUG: {
+      MUG: expect.objectContaining({
         status: 'READY',
         category: expect.toBeOneOf(CATEGORIES),
         tags: ['stoneware', 'mug'],
-      },
-      SHIRT: {
+      }),
+      SHIRT: expect.objectContaining({
         status: 'READY',
         category: expect.toBeOneOf(CATEGORIES),
         tags: ['blue', 'cotton', 'shirt'],
+      }),
+    });
+  });
+
+  it('records every field, and a description only for a product without one, leaving its own alone', async () => {
+    const userId = await store(
+      ['SHIRT', "Acme men's black cotton shirt XL"],
+      ['OWN', 'Acme oak desk', 'Made in our workshop.'],
+    );
+
+    await run(userId, ['SHIRT', 'OWN']);
+
+    expect(await view(userId)).toEqual({
+      SHIRT: {
+        status: 'READY',
+        category: expect.toBeOneOf(CATEGORIES),
+        tags: expect.any(Array),
+        attributes: {
+          brand: 'acme',
+          color: 'black',
+          material: 'cotton',
+          size: 'XL',
+          gender: 'male',
+          ageGroup: null,
+        },
+        seo: {
+          title: expect.stringMatching(/^acme men's black cotton shirt xl \| /),
+          description: expect.stringMatching(/^Buy acme men's/),
+        },
+        generatedDescription: expect.stringContaining('black cotton shirt'),
       },
+      OWN: expect.objectContaining({
+        status: 'READY',
+        attributes: expect.objectContaining({ material: 'oak' }),
+        generatedDescription: null,
+      }),
+    });
+    expect(await written(userId)).toMatchObject({
+      SHIRT: { description: null },
+      OWN: { description: 'Made in our workshop.' },
+    });
+  });
+
+  it('drops the generated description once the product has a description of its own', async () => {
+    const userId = await store(['SHIRT', 'Acme black shirt']);
+
+    await run(userId, ['SHIRT']);
+    expect((await written(userId)).SHIRT.generatedDescription).not.toBeNull();
+
+    // What a re-import that now gives it a description writes.
+    await prisma.product.updateMany({
+      where: { userId },
+      data: { description: 'Our own words.' },
+    });
+    expect((await view(userId)).SHIRT).toEqual({ status: 'PENDING' });
+
+    await run(userId, ['SHIRT']);
+
+    expect((await stored(userId)).SHIRT).toMatchObject({ status: 'READY' });
+    expect((await written(userId)).SHIRT).toMatchObject({
+      description: 'Our own words.',
+      generatedDescription: null,
     });
   });
 
@@ -462,13 +585,13 @@ describe('the ai.enrich handler', () => {
     expect(usages).toEqual([]);
   });
 
-  it('clears an earlier category when a later run fails', async () => {
-    const userId = await store(['LAMP', 'Lamp']);
+  it('clears everything an earlier answer wrote when a later run fails', async () => {
+    const userId = await store(['LAMP', 'Acme black lamp']);
 
     await run(userId, ['LAMP']);
     await prisma.product.updateMany({
       where: { userId },
-      data: { name: 'Lamp [llm:malformed]' },
+      data: { name: 'Acme black lamp [llm:malformed]' },
     });
     await run(userId, ['LAMP']);
 
@@ -476,6 +599,230 @@ describe('the ai.enrich handler', () => {
       status: 'FAILED',
       category: null,
       tags: [],
+    });
+    expect((await written(userId)).LAMP).toMatchObject({
+      generatedDescription: null,
+      others: Array(8).fill(null),
+    });
+  });
+
+  // The photo (PK, K.7): the stored medium size of an image made for the URL
+  // the product has now, sent beside its text.
+  describe('the photo', () => {
+    const url = (sku: string) => `https://shop.example/${sku}.jpg`;
+
+    // What image.process leaves: the columns, and the file unless `file` is
+    // false, as when the file was deleted since.
+    const madeImage = async (
+      userId: string,
+      sku: string,
+      { file = true }: { file?: boolean } = {},
+    ) => {
+      const { id } = await prisma.product.update({
+        where: { userId_sku: { userId, sku } },
+        data: {
+          imageUrl: url(sku),
+          imageSourceUrl: url(sku),
+          imageStatus: 'READY',
+        },
+      });
+      const bytes = await sharp({
+        create: { width: 8, height: 8, channels: 3, background: '#2050c0' },
+      })
+        .webp()
+        .toBuffer();
+
+      if (file) {
+        await storage.upload(
+          productImageKey(userId, id, url(sku), 'medium'),
+          Readable.from([bytes]),
+          { contentType: 'image/webp' },
+        );
+      }
+
+      return bytes;
+    };
+
+    const sentPhotos = (call: [LlmRequest]) =>
+      Object.fromEntries(
+        call[0].products.map(({ sku, photo }) => [sku, photo?.data ?? null]),
+      );
+
+    it("shows the model a product's photo once it is made, and records the answer as made from it", async () => {
+      const userId = await store(['LAMP', 'Acme lamp'], ['MUG', 'Mug']);
+      const bytes = await madeImage(userId, 'LAMP');
+      const enrich = vi.spyOn(llm, 'enrich');
+
+      await run(userId, ['LAMP', 'MUG']);
+
+      expect(sentPhotos(enrich.mock.calls[0])).toEqual({
+        LAMP: bytes.toString('base64'),
+        MUG: null,
+      });
+      expect((await view(userId)).LAMP).toMatchObject({
+        status: 'READY',
+        tags: expect.arrayContaining(['pictured']),
+      });
+      expect(
+        (
+          await prisma.product.findFirstOrThrow({
+            where: { userId, sku: 'LAMP' },
+          })
+        ).enrichmentInputHash,
+      ).toBe(
+        hashEnrichmentInput({
+          name: 'Acme lamp',
+          description: null,
+          photoUrl: url('LAMP'),
+        }),
+      );
+    });
+
+    it('asks again, with the photo, about a product enriched before its photo was made', async () => {
+      const userId = await store(['LAMP', 'Acme lamp']);
+      const enrich = vi.spyOn(llm, 'enrich');
+
+      await run(userId, ['LAMP']);
+      await madeImage(userId, 'LAMP');
+      expect((await view(userId)).LAMP).toEqual({ status: 'PENDING' });
+
+      await run(userId, ['LAMP']);
+
+      expect(enrich).toHaveBeenCalledTimes(2);
+      expect(sentPhotos(enrich.mock.calls[1]).LAMP).not.toBeNull();
+      expect((await view(userId)).LAMP).toMatchObject({ status: 'READY' });
+    });
+
+    it("asks from the text alone when the photo's file is gone, and settles", async () => {
+      const userId = await store(['LAMP', 'Acme lamp']);
+      await madeImage(userId, 'LAMP', { file: false });
+      const enrich = vi.spyOn(llm, 'enrich');
+
+      await run(userId, ['LAMP']);
+      await run(userId, ['LAMP']);
+
+      // Asked once: the answer is the one this product's input gets.
+      expect(enrich).toHaveBeenCalledOnce();
+      expect(sentPhotos(enrich.mock.calls[0])).toEqual({ LAMP: null });
+      expect((await view(userId)).LAMP).toMatchObject({ status: 'READY' });
+    });
+
+    // A job that started before the photo existed answers from the text; a
+    // newer one, made from the photo and paid for, must not be overwritten.
+    it.each(['READY', 'FAILED'] as const)(
+      'leaves to a newer answer made from the photo a product whose image was made while the model answered (%s)',
+      async (outcome) => {
+        const userId = await store([
+          'LAMP',
+          outcome === 'READY' ? 'Acme lamp' : 'Acme lamp [llm:malformed]',
+        ]);
+        const answer = llm.enrich.bind(llm);
+
+        vi.spyOn(llm, 'enrich').mockImplementationOnce(async (request) => {
+          await madeImage(userId, 'LAMP');
+          await products.recordEnrichmentReady(
+            userId,
+            await prisma.product.findFirstOrThrow({
+              where: { userId, sku: 'LAMP' },
+            }),
+            anEnrichment({ tags: ['newer'] }),
+          );
+
+          return answer(request);
+        });
+
+        expect(await run(userId, ['LAMP'])).toMatchObject({
+          enriched: 0,
+          failed: 0,
+          superseded: 1,
+        });
+        expect((await view(userId)).LAMP).toMatchObject({
+          status: 'READY',
+          tags: ['newer'],
+        });
+      },
+    );
+
+    // Every account's photos go out under the server's one key, which a
+    // stream of refused images could get suspended for all of them.
+    describe("after the model declines an account's photos", () => {
+      const refuse = async (userId: string, times: number, at?: Date) => {
+        for (let n = 0; n < times; n += 1) {
+          await refusals.recordRefusal(userId, at);
+        }
+      };
+
+      it(`sends that account no photos for the rest of the day after ${PHOTO_REFUSALS_PER_DAY}, and other accounts theirs`, async () => {
+        const refused = await store(['LAMP', 'Acme lamp']);
+        const other = await store(['LAMP', 'Acme lamp']);
+
+        await madeImage(refused, 'LAMP');
+        await madeImage(other, 'LAMP');
+        await refuse(refused, PHOTO_REFUSALS_PER_DAY);
+
+        const enrich = vi.spyOn(llm, 'enrich');
+
+        await run(refused, ['LAMP']);
+        await run(other, ['LAMP']);
+
+        expect(sentPhotos(enrich.mock.calls[0])).toEqual({ LAMP: null });
+        expect(sentPhotos(enrich.mock.calls[1])).toEqual({
+          LAMP: expect.any(String),
+        });
+        // Answered from its text, and recorded as made from the photo it has,
+        // as a photo declined is (§6.3d).
+        expect((await view(refused)).LAMP).toMatchObject({ status: 'READY' });
+      });
+
+      it('counts a request with photos the model declined once, and its corrective request without them not at all', async () => {
+        const userId = await store(['ODD', 'Odd lamp [llm:declines-photo]']);
+
+        await madeImage(userId, 'ODD');
+        await run(userId, ['ODD']);
+        await refuse(userId, PHOTO_REFUSALS_PER_DAY - 2);
+
+        expect(await refusals.photosAllowed(userId)).toBe(true);
+
+        await refuse(userId, 1);
+
+        expect(await refusals.photosAllowed(userId)).toBe(false);
+      });
+
+      it("starts each UTC day's count afresh", async () => {
+        const userId = await store();
+        const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
+
+        await refuse(userId, PHOTO_REFUSALS_PER_DAY, yesterday);
+
+        expect(await refusals.photosAllowed(userId, yesterday)).toBe(false);
+        expect(await refusals.photosAllowed(userId)).toBe(true);
+      });
+    });
+
+    // One photo a model declines must not fail the products beside it.
+    it('sends the corrective request without photos after a refusal', async () => {
+      const userId = await store(
+        ['ODD', 'Odd lamp [llm:declines-photo]'],
+        ['MUG', 'Blue mug'],
+      );
+      await madeImage(userId, 'ODD');
+      await madeImage(userId, 'MUG');
+      const enrich = vi.spyOn(llm, 'enrich');
+
+      expect(await run(userId, ['ODD', 'MUG'])).toMatchObject({
+        enriched: 2,
+        failed: 0,
+      });
+
+      expect(enrich).toHaveBeenCalledTimes(2);
+      expect(sentPhotos(enrich.mock.calls[0])).toEqual({
+        MUG: expect.any(String),
+        ODD: expect.any(String),
+      });
+      expect(sentPhotos(enrich.mock.calls[1])).toEqual({
+        MUG: null,
+        ODD: null,
+      });
     });
   });
 

@@ -1,5 +1,8 @@
 import type { Conclusion } from '../generated/prisma/enums.js';
-import { hashEnrichmentInput } from '../enrichment/enrichment-input.js';
+import {
+  hashEnrichmentInput,
+  type EnrichmentSource,
+} from '../enrichment/enrichment-input.js';
 
 export type { Conclusion };
 
@@ -23,27 +26,51 @@ export const imageState = (product: {
     ? concluded(product.imageStatus)
     : 'PENDING';
 
+/** A product's image columns, as image.process leaves them. */
+export type ImageColumns = Parameters<typeof imageState>[0];
+
 /**
- * What ai.enrich concluded from the product's current name and description
- * (§6.3d), or `PENDING`: never concluded, or concluded from text the product
- * has since replaced.
+ * The URL of the photo ai.enrich is shown of a product (PK): its image, once
+ * its sizes are made for the URL it has now, or `null`.
  */
-export const enrichmentState = (product: {
-  name: string;
-  description: string | null;
-  enrichmentStatus: Conclusion | null;
-  enrichmentInputHash: string | null;
-}): ProductState =>
-  product.enrichmentInputHash === hashEnrichmentInput(product)
+export const enrichmentPhotoUrl = (product: ImageColumns) =>
+  imageState(product) === 'READY' ? product.imageUrl : null;
+
+/**
+ * What a product is enriched from as it is now: what an answer is recorded
+ * as made from, and what its stored hash is compared with. One function for
+ * both, since a product whose two differed would be asked again on every run.
+ */
+export const enrichmentSourceOf = (
+  product: { name: string; description: string | null } & ImageColumns,
+): EnrichmentSource => ({
+  name: product.name,
+  description: product.description,
+  photoUrl: enrichmentPhotoUrl(product),
+});
+
+/**
+ * What ai.enrich concluded from the product's current name, description and
+ * photo (§6.3d), or `PENDING`: never concluded, or concluded from text or a
+ * photo the product has since replaced.
+ */
+export const enrichmentState = (
+  product: Parameters<typeof enrichmentSourceOf>[0] & {
+    enrichmentStatus: Conclusion | null;
+    enrichmentInputHash: string | null;
+  },
+): ProductState =>
+  product.enrichmentInputHash ===
+  hashEnrichmentInput(enrichmentSourceOf(product))
     ? concluded(product.enrichmentStatus)
     : 'PENDING';
 
 /**
- * Whether ai.enrich has an answer for the product's current name and
- * description. A `FAILED` one has not: asking again is how its owner gets
+ * Whether ai.enrich has an answer for the product's current name, description
+ * and photo. A `FAILED` one has not: asking again is how its owner gets
  * another answer.
  */
-export const isEnrichedForCurrentText = (
+export const isEnrichedForCurrentInput = (
   product: Parameters<typeof enrichmentState>[0],
 ) => enrichmentState(product) === 'READY';
 

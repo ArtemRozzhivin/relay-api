@@ -4,6 +4,10 @@ import {
   type Account,
   type ProcessHandle,
 } from '../harness/relay-harness.js';
+import {
+  handedOnKey,
+  pipelineKey,
+} from '../../src/jobs/engine/pipeline-keys.js';
 
 // A24 — a pipeline's parent cannot be lost (D24). Its finalize job and outbox
 // row are written by the commit that finishes the pipeline's last job, so
@@ -11,6 +15,9 @@ import {
 // nothing there to help: the API, whose relay is the only thing that enqueues
 // a row a worker wrote, is stopped while the last batch is still waiting on
 // the model, and the worker is killed as soon as that batch has finished.
+// That batch is one the pipeline's image batch wrote, as it hands its
+// products on once their photos are done (K.8): a batch two steps from the
+// import still holds the pipeline open, and still finishes it.
 describe("A24 · a pipeline's parent survives a crash after its last job", () => {
   let harness: RelayHarness;
   let account: Account;
@@ -27,13 +34,14 @@ describe("A24 · a pipeline's parent survives a crash after its last job", () =>
   afterAll(() => harness.stop());
 
   it('is enqueued by the relay after both processes went down, and finishes the pipeline once', async () => {
-    // One batch, whose model takes 3 s to answer.
+    // One image batch, whose images the download guard refuses at once, then
+    // one enrich batch, whose model takes 3 s to answer.
     const key = await harness.upload(
       account,
       [
-        'sku,name,price,currency',
-        'SKU-0,Desk [llm:slow],1.00,EUR',
-        'SKU-1,Chair,1.00,EUR',
+        'sku,name,price,currency,imageUrl',
+        'SKU-0,Desk [llm:slow],1.00,EUR,http://127.0.0.1/0.jpg',
+        'SKU-1,Chair,1.00,EUR,http://127.0.0.1/1.jpg',
       ].join('\n'),
     );
 
@@ -49,6 +57,10 @@ describe("A24 · a pipeline's parent survives a crash after its last job", () =>
           where: { pipelineId, type: 'ai.enrich', status: 'RUNNING' },
         })) ?? undefined,
       { label: 'the batch to start asking the model' },
+    );
+
+    expect(batch.idempotencyKey).toBe(
+      handedOnKey(pipelineKey(pipelineId, 'images', 0), 'enrich', 0),
     );
 
     await api.terminate();

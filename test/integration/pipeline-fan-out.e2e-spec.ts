@@ -5,7 +5,10 @@ import { PrismaModule } from '../../src/prisma/prisma.module.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { JobTransitionService } from '../../src/jobs/engine/job-transition.service.js';
 import type { PipelineBatch } from '../../src/jobs/engine/job-context.js';
-import { pipelineKey } from '../../src/jobs/engine/pipeline-keys.js';
+import {
+  handedOnKey,
+  pipelineKey,
+} from '../../src/jobs/engine/pipeline-keys.js';
 import type { JobStatus } from '../../src/generated/prisma/enums.js';
 import {
   createTestModule,
@@ -171,25 +174,26 @@ describe("a pipeline's fan-out", () => {
     expect(await pendingOf(pipelineId)).toBe(4);
   });
 
-  it('writes, and counts, only the batches an earlier run did not', async () => {
-    const { pipelineId, importJobId } = await importing();
+  // A retry plans from the products as they are by then: since K.8 it may
+  // name products an image batch has meanwhile made ready and handed on, which
+  // a second batch would pay the model for again.
+  it.each([
+    ['batches the first did not', [enrich('A')]],
+    ['a batch, after a first that needed none', []],
+  ])(
+    'writes nothing once it has fanned out, not even %s',
+    async (_what, first) => {
+      const { pipelineId, importJobId } = await importing();
 
-    await transitions.fanOut(importJobId, 1, [enrich('A')]);
+      await transitions.fanOut(importJobId, 1, first);
 
-    await expect(
-      transitions.fanOut(importJobId, 1, [enrich('A'), enrich('B')]),
-    ).resolves.toEqual({ holding: true, written: 1 });
-
-    const batches = await batchesOf(pipelineId);
-
-    expect(batches.map(({ payload }) => payload)).toEqual([
-      { skus: ['A'] },
-      { skus: ['B'] },
-    ]);
-    // One delivery each: the batch the first run wrote is not sent again.
-    expect(batches.map(({ outbox }) => outbox.length)).toEqual([1, 1]);
-    expect(await pendingOf(pipelineId)).toBe(3);
-  });
+      await expect(
+        transitions.fanOut(importJobId, 1, [enrich('A'), enrich('B')]),
+      ).resolves.toEqual({ holding: true, written: 0 });
+      expect(await batchesOf(pipelineId)).toHaveLength(first.length);
+      expect(await pendingOf(pipelineId)).toBe(1 + first.length);
+    },
+  );
 
   it.each([
     ['a lease another attempt has moved on from', 0, {}],
@@ -230,6 +234,91 @@ describe("a pipeline's fan-out", () => {
     await transitions.fanOut(importJobId, 1, [enrich('A')]);
 
     expect(await fannedOutAt(pipelineId)).toEqual(first);
+  });
+
+  // An image batch hands its products on to be enriched (K.8), under its own
+  // key: two image batches would otherwise both write `enrich:0`, and the
+  // second's products would never be enriched.
+  describe('from an image batch', () => {
+    // A pipeline whose import wrote two image batches, each now running on
+    // attempt 1, under lease 1.
+    const imaging = async (job: { pendingInPipeline?: boolean } = {}) => {
+      const { pipelineId, importJobId } = await importing();
+
+      await transitions.fanOut(importJobId, 1, [images('A'), images('B')]);
+
+      const batches = await prisma.job.findMany({
+        where: { pipelineId, type: 'image.process' },
+        orderBy: { idempotencyKey: 'asc' },
+      });
+
+      await prisma.job.updateMany({
+        where: { id: { in: batches.map(({ id }) => id) } },
+        data: { status: 'RUNNING', attempts: 1, lease: 1, ...job },
+      });
+
+      return { pipelineId, batches };
+    };
+
+    const handedOnOf = async (pipelineId: string) =>
+      (await batchesOf(pipelineId)).filter(({ type }) => type === 'ai.enrich');
+
+    it('writes its batches under its own key, and raises the counter while it holds its place', async () => {
+      const { pipelineId, batches } = await imaging();
+      const [first, second] = batches;
+      const stamped = await fannedOutAt(pipelineId);
+
+      await expect(
+        transitions.fanOut(first!.id, 1, [enrich('A')]),
+      ).resolves.toEqual({ holding: true, written: 1 });
+      await expect(
+        transitions.fanOut(second!.id, 1, [enrich('B')]),
+      ).resolves.toEqual({ holding: true, written: 1 });
+      // A retry of the first writes nothing, not even a batch it did not.
+      await expect(
+        transitions.fanOut(first!.id, 1, [enrich('A'), enrich('C')]),
+      ).resolves.toEqual({ holding: true, written: 0 });
+
+      expect(
+        (await handedOnOf(pipelineId)).map((job) => ({
+          key: job.idempotencyKey,
+          payload: job.payload,
+          pendingInPipeline: job.pendingInPipeline,
+          outbox: job.outbox.length,
+        })),
+      ).toEqual([
+        {
+          key: handedOnKey(pipelineKey(pipelineId, 'images', 0), 'enrich', 0),
+          payload: { skus: ['A'] },
+          pendingInPipeline: true,
+          outbox: 1,
+        },
+        {
+          key: handedOnKey(pipelineKey(pipelineId, 'images', 1), 'enrich', 0),
+          payload: { skus: ['B'] },
+          pendingInPipeline: true,
+          outbox: 1,
+        },
+      ]);
+      // The import's place, the two image batches' and the two handed on.
+      expect(await pendingOf(pipelineId)).toBe(5);
+      // The import's to stamp: an image batch's fan-out leaves it as it was.
+      expect(await fannedOutAt(pipelineId)).toEqual(stamped);
+    });
+
+    // Re-driven after it finished, the pipeline may have finished too: its
+    // batches would run outside every count.
+    it('writes nothing once it has given its place up', async () => {
+      const { pipelineId, batches } = await imaging({
+        pendingInPipeline: false,
+      });
+
+      await expect(
+        transitions.fanOut(batches[0]!.id, 1, [enrich('A')]),
+      ).resolves.toEqual({ holding: false, written: 0 });
+      expect(await handedOnOf(pipelineId)).toEqual([]);
+      expect(await pendingOf(pipelineId)).toBe(3);
+    });
   });
 
   // The last point at which a cancel leaves nothing behind: past it, a whole

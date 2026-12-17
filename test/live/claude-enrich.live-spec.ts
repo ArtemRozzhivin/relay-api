@@ -54,10 +54,7 @@ describe('Claude, asked for real', () => {
 
     report('first request', llm, reply);
 
-    const { answers, problems } = checkReply(
-      reply,
-      PRODUCTS.map(({ sku }) => sku),
-    );
+    const { answers, problems } = checkReply(reply, PRODUCTS);
 
     expect(Object.fromEntries(problems)).toEqual({});
     expect(
@@ -80,7 +77,7 @@ describe('Claude, asked for real', () => {
 
     report('corrective request', llm, reply);
 
-    const { answers, problems } = checkReply(reply, ['BOOT-1']);
+    const { answers, problems } = checkReply(reply, PRODUCTS.slice(0, 1));
 
     expect(Object.fromEntries(problems)).toEqual({});
     expect(answers.get('BOOT-1')?.category).toBe('footwear');

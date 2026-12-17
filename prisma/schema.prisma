@@ -245,6 +245,22 @@ model UploadSlip {
   @@index([userId, createdAt])
 }
 
+/// Google Shopping's values, so a feed can carry them as they are.
+enum Gender {
+  male
+  female
+  unisex
+}
+
+/// Google Shopping's values, as `Gender`'s are.
+enum AgeGroup {
+  adult
+  kids
+  toddler
+  infant
+  newborn
+}
+
 /// The categories ai.enrich may give a product (§6.3d).
 enum ProductCategory {
   apparel
@@ -274,34 +290,47 @@ enum Conclusion {
 /// our `id`, so `(userId, sku)` is what an import matches on — and what makes a replayed batch
 /// harmless (D30).
 model Product {
-  id                  String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
-  userId              String           @db.Uuid
-  sku                 String
-  name                String
-  description         String?
+  id                   String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId               String           @db.Uuid
+  sku                  String
+  name                 String
+  description          String?
   /// Whole minor units, never a float: 0.1 + 0.2 is not 0.3.
-  priceCents          Int
+  priceCents           Int
   /// ISO 4217, three capital letters.
-  currency            String
+  currency             String
   /// As written in the file, so untrusted until phase C's guard has checked it.
-  imageUrl            String?
+  imageUrl             String?
   /// What image.process concluded about `imageSourceUrl`. Describes the product's image only
   /// while `imageSourceUrl` equals `imageUrl`.
-  imageStatus         Conclusion?
-  imageSourceUrl      String?
+  imageStatus          Conclusion?
+  imageSourceUrl       String?
   /// Why the image at `imageSourceUrl` could not be used; set only when `FAILED`.
-  imageError          String?
+  imageError           String?
   /// What ai.enrich concluded from the input `enrichmentInputHash` names. Describes the
   /// product only while that hash is still the hash of its input.
-  enrichmentStatus    Conclusion?
-  enrichmentInputHash String?
+  enrichmentStatus     Conclusion?
+  enrichmentInputHash  String?
   /// Why ai.enrich could not enrich the product; set only when `FAILED`.
-  enrichmentError     String?
+  enrichmentError      String?
   /// Set only when `READY`, and never to anything outside the enum, whatever a model answers.
-  category            ProductCategory?
-  tags                String[]         @default([])
-  createdAt           DateTime         @default(now()) @db.Timestamptz(6)
-  updatedAt           DateTime         @updatedAt @db.Timestamptz(6)
+  category             ProductCategory?
+  tags                 String[]         @default([])
+  /// The attributes below are read from the product's text and photo, never guessed: `null`
+  /// where neither shows one. Like `tags`, set only when `READY`.
+  brand                String?
+  color                String?
+  material             String?
+  size                 String?
+  gender               Gender?
+  ageGroup             AgeGroup?
+  /// For a search result: every READY product enriched since PK has both.
+  seoTitle             String?
+  seoDescription       String?
+  /// Written only for a product without a `description` of its own, which it never replaces.
+  generatedDescription String?
+  createdAt            DateTime         @default(now()) @db.Timestamptz(6)
+  updatedAt            DateTime         @updatedAt @db.Timestamptz(6)
 
   user User @relation(fields: [userId], references: [id], onDelete: Cascade)
 
