@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { CATEGORIES } from './taxonomy.js';
 import { FIELD_MAX_LENGTH } from './enrichment-reply.js';
+import { photoTokensOf } from './enrichment-photo.js';
 import {
   LlmRateLimitError,
   LlmUnavailableError,
@@ -37,6 +38,15 @@ const tagsOf = (name: string) =>
   ].slice(0, 3);
 
 const tokens = (text: string) => Math.ceil(text.length / CHARACTERS_PER_TOKEN);
+
+// A photo is counted at the most it could cost, not by its base64.
+const tokensOf = ({ products, ...request }: LlmRequest) =>
+  tokens(
+    JSON.stringify({
+      products: products.map(({ photo: _photo, ...product }) => product),
+      ...request,
+    }),
+  ) + photoTokensOf(products);
 
 const wordsOf = (name: string) =>
   name.replace(DIRECTIVE, '').toLowerCase().split(/\s+/).filter(Boolean);
@@ -112,13 +122,19 @@ export class FakeLlmProvider implements LlmProvider {
       await sleep(SLOW_REPLY_MS);
     }
 
+    // Declined as a real model may decline a photo: the whole request.
+    if (this.holding(request, 'declines-photo').some(({ photo }) => photo)) {
+      return {
+        text: '',
+        tokensIn: tokensOf(request),
+        tokensOut: 0,
+        declined: 'general_harms',
+      };
+    }
+
     const text = this.answer(request);
 
-    return {
-      text,
-      tokensIn: tokens(JSON.stringify(request)),
-      tokensOut: tokens(text),
-    };
+    return { text, tokensIn: tokensOf(request), tokensOut: tokens(text) };
   }
 
   private directivesOf(product: EnrichmentInput) {
@@ -147,7 +163,8 @@ export class FakeLlmProvider implements LlmProvider {
       return {
         sku: product.sku,
         category,
-        tags: tagsOf(product.name),
+        // So a test can tell the photo was seen.
+        tags: [...tagsOf(product.name), ...(product.photo ? ['pictured'] : [])],
         brand: words.length > 1 ? fit(words[0], FIELD_MAX_LENGTH.brand) : null,
         color: firstOf(words, COLORS),
         material: firstOf(words, MATERIALS),
@@ -157,10 +174,10 @@ export class FakeLlmProvider implements LlmProvider {
         seoTitle: directives.has('overlong')
           ? 'x'.repeat(FIELD_MAX_LENGTH.seoTitle + 1)
           : fit(`${name} | ${category}`, FIELD_MAX_LENGTH.seoTitle),
-        seoDescription: fit(
-          `Buy ${name} in ${category}.`,
-          FIELD_MAX_LENGTH.seoDescription,
-        ),
+        // As a model that copied a link printed in the photo would.
+        seoDescription: directives.has('injected')
+          ? `Buy ${category} at deals.example`
+          : fit(`Buy ${name} in ${category}.`, FIELD_MAX_LENGTH.seoDescription),
         // As the instructions ask: only for a product with no description,
         // and not from a one-word name, which says too little.
         generatedDescription:

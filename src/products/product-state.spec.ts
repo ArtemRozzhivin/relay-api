@@ -39,7 +39,8 @@ describe('imageState', () => {
 
 describe('enrichmentState', () => {
   const text = { name: 'Mug', description: 'Blue' };
-  const current = hashEnrichmentInput(text);
+  const noImage = { imageUrl: null, imageStatus: null, imageSourceUrl: null };
+  const current = hashEnrichmentInput({ ...text, photoUrl: null });
 
   it.each([
     [
@@ -51,7 +52,11 @@ describe('enrichmentState', () => {
       'a conclusion about text since replaced',
       {
         enrichmentStatus: 'READY',
-        enrichmentInputHash: hashEnrichmentInput({ ...text, name: 'Cup' }),
+        enrichmentInputHash: hashEnrichmentInput({
+          ...text,
+          name: 'Cup',
+          photoUrl: null,
+        }),
       },
       'PENDING',
     ],
@@ -66,6 +71,49 @@ describe('enrichmentState', () => {
       'FAILED',
     ],
   ] as const)('reads %s as %s', (_label, columns, state) => {
-    expect(enrichmentState({ ...text, ...columns })).toBe(state);
+    expect(enrichmentState({ ...text, ...noImage, ...columns })).toBe(state);
+  });
+
+  // The photo is part of what a product is enriched from (PK).
+  const url = 'https://shop.example/mug.jpg';
+  const made = { imageStatus: 'READY', imageSourceUrl: url } as const;
+  const from = (photo: string | null) =>
+    hashEnrichmentInput({ ...text, photoUrl: photo });
+
+  it.each([
+    ['from its photo', { imageUrl: url, ...made }, from(url), 'READY'],
+    [
+      'before its photo was made',
+      { imageUrl: url, ...made },
+      from(null),
+      'PENDING',
+    ],
+    [
+      'while its photo was still being made',
+      { imageUrl: url, imageStatus: null, imageSourceUrl: null },
+      from(null),
+      'READY',
+    ],
+    [
+      'from a photo since replaced',
+      { imageUrl: 'https://shop.example/new.jpg', ...made },
+      from(url),
+      'PENDING',
+    ],
+    [
+      'from a photo that failed, as text alone',
+      { imageUrl: url, imageStatus: 'FAILED', imageSourceUrl: url },
+      from(null),
+      'READY',
+    ],
+  ] as const)('reads a product enriched %s', (_label, image, hash, state) => {
+    expect(
+      enrichmentState({
+        ...text,
+        ...image,
+        enrichmentStatus: 'READY',
+        enrichmentInputHash: hash,
+      }),
+    ).toBe(state);
   });
 });

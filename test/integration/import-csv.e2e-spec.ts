@@ -718,6 +718,7 @@ describe('the import.csv handler', () => {
           enrichmentInputHash: hashEnrichmentInput({
             name: 'Desk',
             description: null,
+            photoUrl: null,
           }),
         },
       });

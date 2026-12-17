@@ -3,7 +3,7 @@ import { chunked } from '../../../common/collections/chunked.js';
 import type { PipelineBatch } from '../../engine/job-context.js';
 import {
   hasImageForCurrentUrl,
-  isEnrichedForCurrentText,
+  isEnrichedForCurrentInput,
 } from '../../../products/product-state.js';
 
 /** A batch of the two stages an import fans out into. */
@@ -13,7 +13,7 @@ export type ImportBatch = Extract<
 >;
 
 /** A product as the fan-out reads it. */
-export type FanOutProduct = Parameters<typeof isEnrichedForCurrentText>[0] &
+export type FanOutProduct = Parameters<typeof isEnrichedForCurrentInput>[0] &
   Parameters<typeof hasImageForCurrentUrl>[0] & { sku: string };
 
 /**
@@ -27,7 +27,7 @@ export class FanOutPlan {
   private readonly images: string[] = [];
 
   add(product: FanOutProduct) {
-    if (!isEnrichedForCurrentText(product)) {
+    if (!isEnrichedForCurrentInput(product)) {
       this.enrich.push(product.sku);
     }
 

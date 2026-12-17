@@ -10,15 +10,29 @@ import {
   LlmUnavailableError,
   estimateCostUsd,
   type EnrichmentInput,
+  type EnrichmentPhoto,
   type LlmProvider,
   type LlmReply,
 } from '../../../enrichment/llm-provider.js';
+import {
+  PHOTO_MEDIA_TYPE,
+  PHOTO_SIZE,
+} from '../../../enrichment/enrichment-photo.js';
+import { StorageService } from '../../../storage/storage.service.js';
+import {
+  PHOTO_REFUSALS_PER_DAY,
+  PhotoRefusalsService,
+} from '../../../enrichment/photo-refusals.service.js';
+import { productImageKey } from '../../../storage/object-keys.js';
 import {
   checkReply,
   type CheckedReply,
   type Enrichment,
 } from '../../../enrichment/enrichment-reply.js';
-import { isEnrichedForCurrentText } from '../../../products/product-state.js';
+import {
+  enrichmentPhotoUrl,
+  isEnrichedForCurrentInput,
+} from '../../../products/product-state.js';
 import { ProductTally } from '../product-tally.js';
 import {
   AiAllowanceService,
@@ -54,6 +68,8 @@ export class AiEnrichJobHandler extends JobHandler<PayloadOf<'ai.enrich'>> {
     @Inject(LLM_PROVIDER) private readonly llm: LlmProvider,
     private readonly products: ProductsService,
     private readonly allowance: AiAllowanceService,
+    private readonly storage: StorageService,
+    private readonly refusals: PhotoRefusalsService,
   ) {
     super();
   }
@@ -65,12 +81,12 @@ export class AiEnrichJobHandler extends JobHandler<PayloadOf<'ai.enrich'>> {
     const requested = [...new Set(skus)];
     const found = await this.products.forEnrichment(context.userId, requested);
 
-    // READY for the text it has now: asking again would pay for an answer it
+    // READY for the text and photo it has now: asking again would pay for an answer it
     // already holds, which is what makes a re-run of an unchanged catalog
     // free (A21). A FAILED one is asked again: a model answers differently
     // from one request to the next, and naming the sku again is how its owner
     // asks.
-    const todo = found.filter((product) => !isEnrichedForCurrentText(product));
+    const todo = found.filter((product) => !isEnrichedForCurrentInput(product));
     const tally = new ProductTally(context.checkpoint, [
       'enriched',
       'failed',
@@ -82,8 +98,9 @@ export class AiEnrichJobHandler extends JobHandler<PayloadOf<'ai.enrich'>> {
       product: Target,
       outcome: { answer: Enrichment } | { problem: string },
     ) => {
-      // Recorded only while the product still has the text the model was
-      // given; an import that changed it meanwhile wins.
+      // Recorded only while the product still has the text and image columns
+      // it was read with: an import that changed them, or an image made
+      // meanwhile, wins.
       if ('answer' in outcome) {
         await tally.conclude(context, product.id, 'enriched', (tx) =>
           this.products.recordEnrichmentReady(
@@ -120,7 +137,7 @@ export class AiEnrichJobHandler extends JobHandler<PayloadOf<'ai.enrich'>> {
       // Ready before this job got to it — not by any attempt of its own.
       alreadyReady: found.filter(
         (product) =>
-          isEnrichedForCurrentText(product) && !tally.has(product.id),
+          isEnrichedForCurrentInput(product) && !tally.has(product.id),
       ).length,
       notFound: requested.filter((sku) => !foundSkus.has(sku)),
     });
@@ -162,10 +179,13 @@ export class AiEnrichJobHandler extends JobHandler<PayloadOf<'ai.enrich'>> {
         await record(product, { problem: BUDGET_SPENT });
       }
     } else {
+      // Without photos after a refusal: one photo a model declines would
+      // otherwise fail every product of the batch a second time.
       const second = await this.ask(
         context,
         again,
         correctionFor(first.problems),
+        { photos: !first.declined },
       );
 
       for (const product of again) {
@@ -221,21 +241,31 @@ export class AiEnrichJobHandler extends JobHandler<PayloadOf<'ai.enrich'>> {
     context: JobContext,
     products: Target[],
     correction?: string,
-  ): Promise<CheckedReply> {
+    { photos = true }: { photos?: boolean } = {},
+  ): Promise<CheckedReply & { declined: boolean }> {
     if (products.length === 0) {
-      return { answers: new Map(), problems: new Map() };
+      return { answers: new Map(), problems: new Map(), declined: false };
     }
 
     context.log(
       correction === undefined
         ? `asking the model about ${products.length} product(s)`
-        : `asking the model again about ${products.length} product(s), saying what was wrong`,
+        : `asking the model again about ${products.length} product(s), saying what was wrong${photos ? '' : ', without photos'}`,
     );
+
+    const showPhotos = photos && (await this.mayShowPhotos(context, products));
 
     // Only what the model needs: an id or an owner in the request would be
     // sent to the provider for nothing.
-    const sent: EnrichmentInput[] = products.map(
-      ({ sku, name, description }) => ({ sku, name, description }),
+    const sent: EnrichmentInput[] = await Promise.all(
+      products.map(async (product) => {
+        const { sku, name, description } = product;
+        const photo = showPhotos
+          ? await this.photoOf(context, product)
+          : undefined;
+
+        return { sku, name, description, ...(photo && { photo }) };
+      }),
     );
 
     let reply: LlmReply;
@@ -283,6 +313,61 @@ export class AiEnrichJobHandler extends JobHandler<PayloadOf<'ai.enrich'>> {
       estimatedCostUsd: estimateCostUsd(this.llm.price, reply),
     });
 
-    return checkReply(reply, products);
+    if (reply.declined !== undefined && sent.some(({ photo }) => photo)) {
+      await this.refusals.recordRefusal(context.userId);
+    }
+
+    return {
+      ...checkReply(reply, products),
+      declined: reply.declined !== undefined,
+    };
+  }
+
+  // Asked only when a product has a photo to show. An account whose requests
+  // with photos the model declined too often today is asked from its text.
+  private async mayShowPhotos(context: JobContext, products: Target[]) {
+    if (products.every((product) => enrichmentPhotoUrl(product) === null)) {
+      return false;
+    }
+
+    if (await this.refusals.photosAllowed(context.userId)) {
+      return true;
+    }
+
+    context.log(
+      `shows no photos: the model declined ${PHOTO_REFUSALS_PER_DAY} of this account's requests with photos today`,
+    );
+
+    return false;
+  }
+
+  /**
+   * The stored size of the product's image, when its sizes are made for the
+   * URL it has now; `undefined` when it has none, or the file is gone.
+   */
+  private async photoOf(
+    context: JobContext,
+    product: Target,
+  ): Promise<EnrichmentPhoto | undefined> {
+    const url = enrichmentPhotoUrl(product);
+
+    if (url === null) {
+      return undefined;
+    }
+
+    const opened = await this.storage.openStream(
+      productImageKey(context.userId, product.id, url, PHOTO_SIZE),
+    );
+
+    // Deleted since its sizes were made: the product is asked from its text.
+    if (typeof opened === 'string') {
+      context.log(`no photo of ${product.sku} to show: its file is ${opened}`);
+
+      return undefined;
+    }
+
+    const bytes = Buffer.concat(await opened.body.toArray());
+
+    return { mediaType: PHOTO_MEDIA_TYPE, data: bytes.toString('base64') };
   }
 }

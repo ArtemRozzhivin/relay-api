@@ -1,5 +1,6 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { CLAUDE_MODELS, type ClaudeModel } from './claude-models.js';
+import { photoTokensOf } from './enrichment-photo.js';
 import {
   ENRICHMENT_INSTRUCTIONS,
   REPLY_SCHEMA,
@@ -89,13 +90,34 @@ export interface ClaudeLlmOptions {
   timeoutMs?: number;
 }
 
-// The most a request about `sent` could cost: every byte sent read as a token,
-// since a token is at least one byte, which more than covers the few tokens
-// the API adds around them; and every token the reply was allowed.
-const worstCaseOf = (sent: string[]) => ({
-  tokensIn: sent.reduce((bytes, text) => bytes + Buffer.byteLength(text), 0),
+// The most a request about `sent` could cost: every byte of text sent read as
+// a token, since a token is at least one byte, which more than covers the few
+// tokens the API adds around them; each photo at the most its size can cost;
+// and every token the reply was allowed.
+const worstCaseOf = (sent: string[], photoTokens: number) => ({
+  tokensIn:
+    sent.reduce((bytes, text) => bytes + Buffer.byteLength(text), 0) +
+    photoTokens,
   tokensOut: MAX_TOKENS,
 });
+
+// Each photo after the list, under its sku, as the instructions say.
+const photosOf = ({ products }: LlmRequest) =>
+  products.flatMap(({ sku, photo }): Anthropic.Beta.BetaContentBlockParam[] =>
+    photo === undefined
+      ? []
+      : [
+          { type: 'text', text: `The photo of ${sku}:` },
+          {
+            type: 'image',
+            source: {
+              type: 'base64',
+              media_type: photo.mediaType,
+              data: photo.data,
+            },
+          },
+        ],
+  );
 
 /**
  * Asks a Claude model for each product's category, tags, attributes and copy
@@ -140,7 +162,12 @@ export class ClaudeLlmProvider implements LlmProvider {
   }
 
   async enrich(request: LlmRequest): Promise<LlmReply> {
-    const content = enrichmentMessage(request);
+    const listed = enrichmentMessage(request);
+    const photos = photosOf(request);
+    const content: string | Anthropic.Beta.BetaContentBlockParam[] =
+      photos.length === 0
+        ? listed
+        : [{ type: 'text', text: listed }, ...photos];
     let message: Anthropic.Beta.BetaMessage;
 
     try {
@@ -164,11 +191,10 @@ export class ClaudeLlmProvider implements LlmProvider {
     } catch (error) {
       if (error instanceof Anthropic.APIConnectionTimeoutError) {
         throw new LlmTimeoutError(
-          worstCaseOf([
-            ENRICHMENT_INSTRUCTIONS,
-            content,
-            JSON.stringify(REPLY_SCHEMA),
-          ]),
+          worstCaseOf(
+            [ENRICHMENT_INSTRUCTIONS, listed, JSON.stringify(REPLY_SCHEMA)],
+            photoTokensOf(request.products),
+          ),
           this.timeoutMs,
         );
       }

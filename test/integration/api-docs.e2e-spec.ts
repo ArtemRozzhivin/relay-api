@@ -364,6 +364,7 @@ describe('the API reference', () => {
           enrichmentInputHash: hashEnrichmentInput({
             name: 'Desk',
             description: null,
+            photoUrl: url,
           }),
           ...anEnrichment({
             tags: ['desk'],
@@ -386,6 +387,7 @@ describe('the API reference', () => {
           enrichmentInputHash: hashEnrichmentInput({
             name: 'Lamp',
             description: null,
+            photoUrl: null,
           }),
           enrichmentError: 'No answer',
         },

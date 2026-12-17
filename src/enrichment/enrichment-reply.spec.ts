@@ -27,7 +27,7 @@ const good = (sku: string) => ({ sku, ...answer });
 
 // Products without a description of their own, unless one is given.
 const asked = (...skus: string[]) =>
-  skus.map((sku) => ({ sku, description: null }));
+  skus.map((sku) => ({ sku, name: 'Acme blue mug', description: null }));
 
 // Every requested sku lands in exactly one of the two maps.
 const verdicts = (text: string, skus: string[]) => {
@@ -245,11 +245,67 @@ describe('checkReply', () => {
   // corrective request about something harmless.
   it('drops a description written for a product that has its own', () => {
     const { answers } = checkReply({ text: reply(good('A'), good('B')) }, [
-      { sku: 'A', description: 'Hand-thrown in Devon.' },
-      { sku: 'B', description: null },
+      { sku: 'A', name: 'Acme blue mug', description: 'Hand-thrown in Devon.' },
+      { sku: 'B', name: 'Acme blue mug', description: null },
     ]);
 
     expect(answers.get('A')).toEqual({ ...answer, generatedDescription: null });
     expect(answers.get('B')).toEqual(answer);
+  });
+
+  // Text printed in a photo would otherwise reach the seller's page (§6.3d).
+  describe('a link, an email, a phone number or markup', () => {
+    // No description of its own, so a generated one is kept and checked.
+    const with_ = (
+      fields: Record<string, unknown>,
+      name = 'Acme blue mug, stoneware, 350 ml',
+    ) =>
+      checkReply({ text: reply({ ...good('A'), ...fields }) }, [
+        { sku: 'A', name, description: null },
+      ]);
+
+    it.each([
+      ['a link', { seoDescription: 'A blue mug. Order at acme-deals.example' }],
+      ['a link', { generatedDescription: 'See https://x.example/a for more.' }],
+      ['a link', { tags: ['mug', 'www.mugs.example'] }],
+      ['an email', { seoDescription: 'Ask sales@acme.example for a quote.' }],
+      ['a phone number', { brand: 'Call +1 555 123 4567' }],
+      ['markup', { seoTitle: '<b>Acme</b> blue mug' }],
+    ] as const)(
+      "refuses %s the product's text does not give",
+      (what, fields) => {
+        const { answers, problems } = with_(fields);
+
+        expect(answers.size).toBe(0);
+        expect(problems.get('A')).toMatch(
+          new RegExp(
+            `^\\w+: holds ${what}, .* never copy text printed in a photo$`,
+          ),
+        );
+      },
+    );
+
+    it("keeps one the product's own text gives, a phone number however spaced", () => {
+      const { answers } = with_(
+        {
+          seoTitle: 'Acme mug from shop.example',
+          seoDescription: 'A blue mug. Questions: 0800 123 456 789.',
+        },
+        'Acme mug from shop.example, 0800-123-456-789',
+      );
+
+      expect(answers.has('A')).toBe(true);
+    });
+
+    it('keeps ordinary copy: sizes, measures, abbreviations and model numbers', () => {
+      const { answers } = with_({
+        size: '350 ml',
+        seoTitle: 'Acme WH-1000XM5 blue mug, 3.5 in.',
+        generatedDescription:
+          'A 350 ml mug, e.g. for tea. Fits a 3.5mm shelf; approx. 9 cm tall.',
+      });
+
+      expect(answers.has('A')).toBe(true);
+    });
   });
 });

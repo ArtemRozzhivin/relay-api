@@ -10,8 +10,14 @@ import {
   type LlmRequest,
 } from './llm-provider.js';
 import { CATEGORIES } from './taxonomy.js';
+import { MAX_PHOTO_TOKENS } from './enrichment-photo.js';
 
 const MUG = { sku: 'MUG-1', name: 'Blue mug', description: 'Stoneware' };
+
+// As the list names it: no photo follows.
+const LISTED_MUG = { ...MUG, photo: false };
+
+const PHOTO = { mediaType: 'image/webp', data: 'UklGRg==' } as const;
 
 interface Sent {
   headers: Headers;
@@ -89,7 +95,38 @@ describe('ClaudeLlmProvider', () => {
         .category.enum,
     ).toEqual(CATEGORIES);
     expect(body.messages).toEqual([
-      { role: 'user', content: `Products:\n${JSON.stringify([MUG])}` },
+      { role: 'user', content: `Products:\n${JSON.stringify([LISTED_MUG])}` },
+    ]);
+  });
+
+  it("shows each photo after the list, under its product's sku, and lists which products have one", async () => {
+    const { provider, sent } = providerAnswering(() => json(200, message()));
+    const CUP = { sku: 'CUP-1', name: 'Cup', description: null };
+
+    await ask(provider, { products: [{ ...MUG, photo: PHOTO }, CUP] });
+
+    expect(sent[0].body.messages).toEqual([
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'text',
+            text: `Products:\n${JSON.stringify([
+              { ...MUG, photo: true },
+              { ...CUP, photo: false },
+            ])}`,
+          },
+          { type: 'text', text: 'The photo of MUG-1:' },
+          {
+            type: 'image',
+            source: {
+              type: 'base64',
+              media_type: 'image/webp',
+              data: 'UklGRg==',
+            },
+          },
+        ],
+      },
     ]);
   });
 
@@ -255,20 +292,22 @@ describe('ClaudeLlmProvider', () => {
         }),
     });
 
-    const failed = await ask(provider).catch((error: unknown) => error);
+    const failed = await ask(provider, {
+      products: [{ ...MUG, photo: PHOTO }],
+    }).catch((error: unknown) => error);
     const sent = [
       ENRICHMENT_INSTRUCTIONS,
-      `Products:\n${JSON.stringify([MUG])}`,
+      `Products:\n${JSON.stringify([{ ...MUG, photo: true }])}`,
       JSON.stringify(REPLY_SCHEMA),
     ];
 
     expect(failed).toBeInstanceOf(LlmTimeoutError);
     expect(failed).toMatchObject({
       worstCase: {
-        tokensIn: sent.reduce(
-          (bytes, text) => bytes + Buffer.byteLength(text),
-          0,
-        ),
+        // The photo at the most its size can cost, not by its base64.
+        tokensIn:
+          sent.reduce((bytes, text) => bytes + Buffer.byteLength(text), 0) +
+          MAX_PHOTO_TOKENS,
         tokensOut: 16_000,
       },
     });

@@ -16,6 +16,7 @@ import { ProductsModule } from '../products/products.module.js';
 import { BillingModule } from '../billing/billing.module.js';
 import { OutboundModule } from '../outbound/outbound.module.js';
 import { EnrichmentModule } from '../enrichment/enrichment.module.js';
+import { PhotoRefusalsService } from '../enrichment/photo-refusals.service.js';
 import type { JobType } from './jobs.schema.js';
 
 // Keyed by type rather than listed: `Record<JobType, …>` makes a job type with
@@ -51,6 +52,8 @@ const handlerProviders = Object.values(HANDLERS);
     JobHandlerRegistry,
     JobContextFactory,
     JobEventsPublisher,
+    // The ai.enrich handler's, beside the Redis client it counts in.
+    PhotoRefusalsService,
     ...handlerProviders,
     {
       provide: JOB_HANDLERS,

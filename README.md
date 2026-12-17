@@ -22,14 +22,15 @@ those claims has a test that kills real processes to prove it.
   service, and stores three WebP sizes in S3.
 - **AI enrichment.** A language model gives each product a category from a fixed list, some tags,
   its attributes (brand, color, material, size, gender, age group), a title and description for
-  search results, and a description where it has none — all from the product's own text, never
-  guessed — and every answer is checked before anything is written. The model is Claude when you give
+  search results, and a description where it has none — all from the product's own text and photo,
+  never guessed — and every answer is checked before anything is written. The model is Claude when you give
   the worker a key, and otherwise a deterministic fake that needs no key and costs nothing.
 - **Pipelines.** `POST /pipelines` imports a catalog, fans out into enrichment and image batches,
   and sums up what they did once the last one finishes.
 - **Limits per account.** Caps on unfinished jobs, one running pipeline, a store's products (500
   on Free, 5 000 on Pro) and 20 uploads a day, so one account cannot fill the queues or the bucket
-  for the others.
+  for the others; and no photos sent to the model for the rest of a day once it has refused five
+  of an account's, so one account cannot put the server's AI key at risk.
 - **API keys** for a seller's own scripts, with read and write scopes, and the reference at `/docs`.
 - **Plans.** Free and Pro, sold through Stripe in test mode: Checkout to subscribe, the Customer
   Portal to cancel ([BILLING_SPEC](docs/BILLING_SPEC.md)). Only Stripe's signed webhook changes a
@@ -101,7 +102,7 @@ nothing.
 | An import killed mid-file resumes rather than restarts    | `SIGKILL` while a batch is held on a row lock (A14)               |
 | The same file submitted twice imports once                | Two submits, one key, one catalog (A15)                           |
 | One request id finds everything it caused, in both logs   | A job fails, is re-driven; both processes' logs read back (A28)   |
-| A model's answer is checked before anything is written    | Cut-off JSON, an unlisted category, an overlong title (A19)       |
+| A model's answer is checked before anything is written    | Bad JSON, an unlisted category, a long title, a link (A19)        |
 | A provider's rate limit slows only the jobs that call it  | AI jobs limited to 1 a second; other jobs run at once (A29)       |
 | A busy AI provider slows the queue and fails no job       | A 429 on a one-attempt job: the queue waits, the job runs (A20)   |
 | Enriching an unchanged product again costs nothing        | A second run on the same text asks the model nothing (A21)        |
@@ -126,8 +127,8 @@ The full list, with the SQL each test checks, is §14 of the
 | On the server | 100 of the heaviest images in 41 s on two Graviton vCPUs, with no stall |
 | A release | About 4 minutes from a green CI to live: the images built in 3, the server switched in 55 s |
 | A restore | The server's nightly dump, 32 KB, into an empty database in 3 s, every table equal by count and checksum |
-| AI cost | $0.013 a batch of 20 products on Claude Sonnet, about $3.20 for a full store of 5 000 |
-| Tests | 1039: 447 unit, 542 integration and 50 assertions. 94% of lines and 88% of branches covered by the unit and integration tiers together |
+| AI cost | $0.013 a batch of 20 products on Claude Sonnet before PK's fields and photos, which add at least $0.02 a batch; measured again in K.9 |
+| Tests | 1067: 466 unit, 551 integration and 50 assertions. 94% of lines and 88% of branches covered by the unit and integration tiers together |
 
 The load figures come from k6 against _the box_: the API, two workers and Redis on two pinned
 cores and 4 GB, in Docker on a laptop ([§15.3](docs/TECH_SPEC.md#153-phase-10--written-2026-11-26)).
@@ -182,8 +183,11 @@ ANTHROPIC_API_KEY=...             # from console.anthropic.com; the worker reads
 AI_DAILY_BUDGET_USD=1             # the most the server spends on the model in a UTC day
 ```
 
-Every request is billed to that key: a batch of 20 products cost $0.013 with Sonnet, measured, so a
-full store of 5 000 costs about $3.20 with Sonnet and $0.16 with Haiku. Two limits come before the
+Every request is billed to that key: a batch of 20 products cost $0.013 with Sonnet, measured
+before PK, so a full store of 5 000 cost about $3.20 with Sonnet and $0.16 with Haiku. PK's longer
+answers and photos raise that — the photos alone by up to 20 × 484 tokens, about $0.02 a batch on
+Sonnet — so set `AI_DAILY_BUDGET_USD` at least 2.5 times higher than those figures suggest until
+K.9 measures it again. Two limits come before the
 model is asked: each account's allowance for the month (100 products on Free, 5 000 on Pro), and
 `AI_DAILY_BUDGET_USD` for the whole server, which the worker needs with `claude`
 ([BILLING_SPEC](docs/BILLING_SPEC.md) B6). Set a spend limit on the key's account in the Anthropic
