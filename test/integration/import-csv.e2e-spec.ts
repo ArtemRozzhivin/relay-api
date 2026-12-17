@@ -738,12 +738,13 @@ describe('the import.csv handler', () => {
       const { result, fannedOut } = run(userId, key, { pipelineId: PIPELINE });
 
       expect(await result).toMatchObject({ imported: 3, invalid: 1 });
+      // B-1 is enriched by its image batch, once its photo exists (K.8).
       expect(fannedOut).toEqual([
         [
           {
             stage: 'enrich',
             type: 'ai.enrich',
-            payload: { skus: ['B-1', 'A-2'] },
+            payload: { skus: ['A-2'] },
           },
           {
             stage: 'images',

@@ -22,6 +22,7 @@ import { ImageProcessJobHandler } from '../../src/jobs/handlers/image-process/im
 import { JobCancelledError } from '../../src/jobs/engine/job-handler.js';
 import { RetryableJobError } from '../../src/common/errors/app-error.js';
 import { recordingContext } from '../../src/jobs/engine/job-context.fixture.js';
+import { hashEnrichmentInput } from '../../src/enrichment/enrichment-input.js';
 import { deleteProductImages } from '../support/product-images.js';
 import {
   createTestModule,
@@ -612,6 +613,86 @@ describe('the image.process handler', () => {
       expect(
         await prisma.product.findUniqueOrThrow({ where: { id: shelf.id } }),
       ).toMatchObject({ imageStatus: 'READY', imageError: null });
+    });
+  });
+
+  // Photos first (K.8): enriched once its photo exists, a product is asked
+  // about once, with the photo, rather than once before it and once after.
+  describe('in a pipeline', () => {
+    const PIPELINE = '00000000-0000-4000-8000-0000000000aa';
+
+    it('hands each product not enriched for what it now has on to ai.enrich, once its images are done', async () => {
+      const userId = await store();
+      const made = `${base}/small.png?pipeline=${userId}`;
+
+      images.set(`/small.png?pipeline=${userId}`, await png(50, 50));
+      await product(userId, 'MADE', made);
+      await product(userId, 'GONE', `${base}/missing.png`);
+      await product(userId, 'PLAIN', null);
+      // Enriched for its text already, and with no photo to change that.
+      await prisma.product.create({
+        data: {
+          userId,
+          sku: 'DONE',
+          name: 'DONE',
+          priceCents: 100,
+          currency: 'EUR',
+          enrichmentStatus: 'READY',
+          category: 'home',
+          enrichmentInputHash: hashEnrichmentInput({
+            name: 'DONE',
+            description: null,
+            photo: null,
+          }),
+        },
+      });
+
+      const { result, fannedOut } = run(
+        userId,
+        ['PLAIN', 'MADE', 'DONE', 'GONE', 'ABSENT'],
+        { pipelineId: PIPELINE },
+      );
+
+      expect(await result).toMatchObject({ processed: 1, failed: 1 });
+      // In sku order, as the products are read; the one made and the one that
+      // failed alike: a failed one is enriched from its text.
+      expect(fannedOut).toEqual([
+        [
+          {
+            stage: 'enrich',
+            type: 'ai.enrich',
+            payload: { skus: ['GONE', 'MADE', 'PLAIN'] },
+          },
+        ],
+      ]);
+    });
+
+    it('hands nothing on outside a pipeline', async () => {
+      const userId = await store();
+
+      await product(userId, 'GONE', `${base}/missing.png`);
+
+      const { result, fannedOut } = run(userId, ['GONE']);
+
+      expect(await result).toMatchObject({ failed: 1 });
+      expect(fannedOut).toEqual([]);
+    });
+
+    // Retried, a batch would otherwise enrich half its products without the
+    // photos the retry is still to make.
+    it('hands nothing on from an attempt that will be retried', async () => {
+      const userId = await store();
+      const down = `/down.png?pipeline=${userId}`;
+
+      answers.set(down, { status: 503 });
+      await product(userId, 'LATER', `${base}${down}`);
+
+      const { result, fannedOut } = run(userId, ['LATER'], {
+        pipelineId: PIPELINE,
+      });
+
+      await expect(result).rejects.toBeInstanceOf(RetryableJobError);
+      expect(fannedOut).toEqual([]);
     });
   });
 

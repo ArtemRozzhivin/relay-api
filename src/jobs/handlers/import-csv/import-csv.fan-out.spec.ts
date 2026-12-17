@@ -99,9 +99,30 @@ describe('FanOutPlan', () => {
     expect(skusOf(products, 'images')).toEqual(['NEW', 'REPLACED', 'FAILED']);
   });
 
+  // Its image batch hands it on once the photo exists (K.8); enriched now, it
+  // would be asked again, with the photo, as soon as the photo was made.
+  it('leaves the enriching of a product whose image is still to be made to its image batch', () => {
+    const products = [
+      product('NEW', { imageUrl: URL }),
+      product('MADE', {
+        imageUrl: URL,
+        imageStatus: 'READY',
+        imageSourceUrl: URL,
+      }),
+      product('NONE'),
+    ];
+
+    expect(skusOf(products, 'images')).toEqual(['NEW']);
+    expect(skusOf(products, 'enrich')).toEqual(['MADE', 'NONE']);
+  });
+
   it('splits each stage at its batch size, in the order products came', () => {
     const products = Array.from({ length: 55 }, (_, index) =>
-      product(`SKU-${index}`, { imageUrl: URL }),
+      product(`SKU-${index}`),
+    ).concat(
+      Array.from({ length: 55 }, (_, index) =>
+        product(`IMG-${index}`, { imageUrl: URL }),
+      ),
     );
 
     expect(
@@ -115,8 +136,8 @@ describe('FanOutPlan', () => {
       { stage: 'enrich', type: 'ai.enrich', first: 'SKU-0', size: 20 },
       { stage: 'enrich', type: 'ai.enrich', first: 'SKU-20', size: 20 },
       { stage: 'enrich', type: 'ai.enrich', first: 'SKU-40', size: 15 },
-      { stage: 'images', type: 'image.process', first: 'SKU-0', size: 50 },
-      { stage: 'images', type: 'image.process', first: 'SKU-50', size: 5 },
+      { stage: 'images', type: 'image.process', first: 'IMG-0', size: 50 },
+      { stage: 'images', type: 'image.process', first: 'IMG-50', size: 5 },
     ]);
   });
 });

@@ -791,7 +791,8 @@ The counts are the job's, over all its attempts. A retry, a hand-back or a re-dr
 products an earlier attempt made, and still counts them: each product's conclusion is committed
 with a tally in the job's checkpoint, in one transaction. `alreadyReady` counts only those ready
 before the job got to them. `superseded` counts products whose URL changed while the job worked on
-the old one. In
+the old one. In a pipeline, a batch that has concluded every image hands its products on to be
+enriched with their photos (§6.3e); one submitted on its own does not. In
 `GET /products`, each product's `image` is `null` without an `imageUrl`, `{ "status": "PENDING" }`
 until its current URL is processed, `{ "status": "READY", "thumb", "medium", "large" }` with links
 signed for an hour on each read, or `{ "status": "FAILED", "error" }`.
@@ -985,11 +986,25 @@ the pipeline.
 
 **The fan-out.** An import in a pipeline ends, after its last batch and its error report, by
 reading the file once more for the skus of its valid rows, in file order, each once. Of their
-products, each not `READY` for its current name and description goes into an `ai.enrich` batch of
-20, and each with an `imageUrl` not `READY` for it into an `image.process` batch of 50 — the same
+products, each with an `imageUrl` not `READY` for it goes into an `image.process` batch of 50, and
+each other one not `READY` for what it is enriched from into an `ai.enrich` batch of 20 — the same
 skip the two handlers make, so no batch is made that would do nothing, and a re-import of an
 unchanged catalog makes none. A `FAILED` product goes in again: importing it again is naming it
 again, which is how a seller asks (§6.3c, §6.3d).
+
+**Photos first (PK, K.8).** A product whose image is still to be made is not enriched by the
+import: its image batch, as it ends, hands it on. Once every image of the batch is concluded, the
+batch reads its products again and writes the `ai.enrich` batches for each not `READY` for what it
+now has — its new photo, or its text alone where the image failed — in sku order. So a product is
+asked about once, with its photo, rather than once before the photo and again after it (§6.3d). The
+hand-on is a fan-out like the import's: the same transaction, guards and counter, keyed under the
+image batch's own key — `pipeline:<id>:images:<n>:enrich:<m>` — so two image batches never take
+each other's keys, and a retry of the batch writes none twice (A23). An attempt that will be retried
+hands nothing on; the last one has concluded every image. **An image batch that dead-letters hands
+nothing on, and a re-drive of it does not either:** re-driven, it no longer holds a place in the
+pipeline, which may have finished. Its products are enriched when next imported or named. The
+pipeline ends `COMPLETED_WITH_ERRORS`, so the owner sees it. While image batches run, the
+pipeline's count of `ai.enrich` jobs grows.
 
 Every batch is written in one transaction: the `Job` rows, their outbox rows, and
 `pendingChildren` raised by the number written. Each batch's idempotency key is minted by the
@@ -1021,8 +1036,9 @@ product it names is in a batch already written — unless its text or URL change
 the import's result does not count batches; `GET /pipelines/:id` counts the ones there are. _Built
 in E.2._
 
-**The counter (D24).** `pendingChildren` starts at 1, for the import, and the fan-out raises it
-while the import still holds that 1, so it cannot reach zero before every batch exists. Each job
+**The counter (D24).** `pendingChildren` starts at 1, for the import, and a fan-out raises it
+while the job that writes the batches still holds its own 1 — the import, or an image batch
+handing its products on — so it cannot reach zero before every batch exists. Each job
 of the pipeline takes one off in the transaction of its first terminal transition — `SUCCEEDED`,
 `DEAD_LETTERED` or `CANCELLED`, whoever writes it: the worker, a cancel, the sweep — and adds one
 to `failedChildren` unless it succeeded. That transaction clears the job's `pendingInPipeline`,
@@ -3099,6 +3115,7 @@ to settle it.
 | D14 | ~~Cursor pagination~~ | A list endpoint where offset pagination measurably hurts | **DECIDED 2026-11-09** — keyset cursors on `/jobs` and `/products`, measured below; `/jobs/dead-letters` since 2026-11-18 |
 | D15 | ~~Job types beyond `MOCK` / `CHARGE`~~ | A real use case | **DECIDED 2026-10-26** — the real-job proposal is that use case: `import.csv`, `image.process`, then PD–PE (below) |
 | D16 | ~~Do replays bypass the rate limiter?~~ | A client retrying with the same key gets `429` for a job already accepted | **DECIDED 2026-11-13** — no: a replay counts like any request, and its retry after `Retry-After` is answered with the accepted job. Below |
+| D37 | ~~A product's photo, or its enrichment, first?~~ | PK shows the model the photo | **DECIDED 2026-12-17** — the photo first, in a pipeline: the import gives a product whose image is still to be made to its image batch only, and that batch hands it on to be enriched once the image is concluded (§6.3e). Run side by side, as before, a product would often be enriched before its photo existed, then read `PENDING` and be asked again: two requests, and the first one's answer from text alone. The cost: an image product's enrichment waits for its image batch, and an image batch that dead-letters leaves its products unenriched until next named, since a re-drive no longer holds a place in the pipeline. `ai.enrich` on its own uses a photo that is ready and waits for none. |
 | D36 | ~~Where the enrichment's new fields live~~ | PK adds nine | **DECIDED 2026-12-17** — nine columns on `Product`, two of them Postgres enums, not one JSON column: the database holds `gender` and `ageGroup` to their values as it holds `category`, and a later filter by brand or color is a plain query. The generated description has a column of its own and never goes in `description`: the seller's text stays theirs, `description` is in the enrichment hash, so writing it would make the product read as changed, and a re-import of the same file would erase it. §4.7, §6.3d |
 | D35 | ~~Managed Postgres, or on the server~~ | Phase 11 buys the host | **DECIDED 2026-12-04** — on the server, beside the API. Neon's free hours run out by day 17 because the outbox relay reads the database every second; the other managed options are paid or keep no backup we can restore. Backups and the restore become ours (11.7). §15.4 |
 | D34 | Refuse new work while the backlog is deep? | A backlog that could approach what Redis holds — about 1 KB a waiting job, so a few hundred thousand in 512 MB — or callers for whom a long wait is worse than a refusal | **DEFERRED 2026-12-01** — measured in 10.5b: past the ceiling the excess waits in the queue or slows the submit; nothing is lost and no submit fails. §15.3 |
@@ -3511,6 +3528,7 @@ A spec line that survives contact with code should be **edited, not defended**.
 | 2026-10-28 | §9.2 — `job.updated` carries `progress`, and progress emits are throttled to one per job per 500 ms with the last one always sent. The window governs the database write too: one clock, one staleness window, and it also bounds the write amplification a client could ask for with `steps: 100`. A12b registered for both halves. |
 | 2026-10-28 | §5, §6.2, §9.2, D22 — `CANCELLED` and `cancelRequested` added, with `POST /jobs/:id/cancel`. The API may finish only a `QUEUED` job; a `RUNNING` one is finished by the worker when its handler stops at a boundary. The worker checks the flag before claiming, so a cancel never strands a job and a retry never re-runs a cancelled handler. A cancel of a job that already succeeded or was dead-lettered is `409 JOB_ALREADY_FINISHED`; only an already-cancelled job answers `202`. §4.3's `progress` row corrected to `<=`. |
 | 2026-10-28 | §6.2, §14, D11 — **decided**: `POST /jobs/retry` re-drives dead letters by type, error code and dead-letter window, one bounded batch per call, writing outbox rows in the same transaction so the relay publishes them. A5c registered. The dead-letter error codes are one list the worker's writes are checked against at compile time. |
+| 2026-12-17 | §6.3c, §6.3e, D37 — a pipeline makes photos first (PK, K.8). The import gives a product whose image is still to be made to its image batch only; that batch, once every image is concluded, writes the `ai.enrich` batches for its products not enriched for what they now have, keyed `pipeline:<id>:images:<n>:enrich:<m>`, through the fan-out's transaction, guards and counter. A dead-lettered image batch hands nothing on, nor does its re-drive. A23 adds the image batch's fan-out to the ones that run twice; A24's last batch is one an image batch wrote. No migration. |
 | 2026-12-17 | §4.7, §6.3d — `ai.enrich` is shown the product's photo (PK, K.7): the stored `medium` size, read by the worker and sent base64 after the list, under its sku, once `image.process` has made the sizes for the product's current URL. The instructions say what a photo may give — color, pattern, shape, visible parts — and never a material, size or brand. The image's URL joins the enrichment hash, so a photo made or replaced since reads as `PENDING`; a write about a photo is conditional on the image still being made for it. After a refusal the corrective request goes without photos. The version is 4. The fake tags a pictured product `pictured`, and `[llm:declines-photo]` declines a request showing that product's photo. |
 | 2026-12-17 | §4.7, §6.3d, D36 — `ai.enrich` reads more than a category (PK, K.1–K.6). Nine columns on `Product` — `brand`, `color`, `material`, `size`, the enums `gender` and `ageGroup`, `seoTitle`, `seoDescription` and `generatedDescription` — set only when `READY`, by one CHECK. The instructions ask for them from the product's text alone, with the facts-only rule; the reply's schema carries them, the check holds each length, and a description for a product that has its own is dropped. The generated description has a column of its own and never goes in `description` (D36). `GET /products` shows them under `attributes`, `seo` and `generatedDescription`. The enrichment version is 3, so every product is asked again the next time it is named. The fake answers each field, and `[llm:overlong]` makes it write an SEO title past its length, which A19 now refuses. |
 | 2026-12-15 | §14 — A18 proves its batches ran at once: the most of its five jobs running at one moment, from their `startedAt` and `finishedAt`, must be five, less one per batch retried. It had shown only that none stalled, which a worker running them one by one passes too. 5 at once locally in 22 s; a worker at concurrency 2 fails it. Parked by the review of 2026-11-24. |

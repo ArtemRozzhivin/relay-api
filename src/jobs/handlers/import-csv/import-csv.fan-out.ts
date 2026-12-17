@@ -1,4 +1,5 @@
-import { ENRICH_BATCH_MAX, IMAGE_BATCH_MAX } from '../../jobs.schema.js';
+import { IMAGE_BATCH_MAX } from '../../jobs.schema.js';
+import { enrichBatches } from '../enrich-batches.js';
 import { chunked } from '../../../common/collections/chunked.js';
 import type { PipelineBatch } from '../../engine/job-context.js';
 import {
@@ -19,20 +20,20 @@ export type FanOutProduct = Parameters<typeof isEnrichedForCurrentText>[0] &
 /**
  * Sorts a pipeline's products into its batches as they are read (§6.3e). A
  * product goes to the stages it still needs, by the skips the two handlers
- * make themselves, so no batch is made that would do nothing. Keeps skus
- * only, however long the file.
+ * make themselves, so no batch is made that would do nothing. One whose image
+ * is still to be made goes to an image batch only: that batch hands it on to
+ * be enriched once its photo exists (K.8). Keeps skus only, however long the
+ * file.
  */
 export class FanOutPlan {
   private readonly enrich: string[] = [];
   private readonly images: string[] = [];
 
   add(product: FanOutProduct) {
-    if (!isEnrichedForCurrentText(product)) {
-      this.enrich.push(product.sku);
-    }
-
     if (product.imageUrl !== null && !hasImageForCurrentUrl(product)) {
       this.images.push(product.sku);
+    } else if (!isEnrichedForCurrentText(product)) {
+      this.enrich.push(product.sku);
     }
   }
 
@@ -42,11 +43,7 @@ export class FanOutPlan {
    */
   batches(): ImportBatch[] {
     return [
-      ...chunked(this.enrich, ENRICH_BATCH_MAX).map((skus) => ({
-        stage: 'enrich' as const,
-        type: 'ai.enrich' as const,
-        payload: { skus },
-      })),
+      ...enrichBatches(this.enrich),
       ...chunked(this.images, IMAGE_BATCH_MAX).map((skus) => ({
         stage: 'images' as const,
         type: 'image.process' as const,

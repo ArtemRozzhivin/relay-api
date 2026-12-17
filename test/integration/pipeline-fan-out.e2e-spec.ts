@@ -5,7 +5,10 @@ import { PrismaModule } from '../../src/prisma/prisma.module.js';
 import { PrismaService } from '../../src/prisma/prisma.service.js';
 import { JobTransitionService } from '../../src/jobs/engine/job-transition.service.js';
 import type { PipelineBatch } from '../../src/jobs/engine/job-context.js';
-import { pipelineKey } from '../../src/jobs/engine/pipeline-keys.js';
+import {
+  handedOnKey,
+  pipelineKey,
+} from '../../src/jobs/engine/pipeline-keys.js';
 import type { JobStatus } from '../../src/generated/prisma/enums.js';
 import {
   createTestModule,
@@ -230,6 +233,91 @@ describe("a pipeline's fan-out", () => {
     await transitions.fanOut(importJobId, 1, [enrich('A')]);
 
     expect(await fannedOutAt(pipelineId)).toEqual(first);
+  });
+
+  // An image batch hands its products on to be enriched (K.8), under its own
+  // key: two image batches would otherwise both write `enrich:0`, and the
+  // second's products would never be enriched.
+  describe('from an image batch', () => {
+    // A pipeline whose import wrote two image batches, each now running on
+    // attempt 1, under lease 1.
+    const imaging = async (job: { pendingInPipeline?: boolean } = {}) => {
+      const { pipelineId, importJobId } = await importing();
+
+      await transitions.fanOut(importJobId, 1, [images('A'), images('B')]);
+
+      const batches = await prisma.job.findMany({
+        where: { pipelineId, type: 'image.process' },
+        orderBy: { idempotencyKey: 'asc' },
+      });
+
+      await prisma.job.updateMany({
+        where: { id: { in: batches.map(({ id }) => id) } },
+        data: { status: 'RUNNING', attempts: 1, lease: 1, ...job },
+      });
+
+      return { pipelineId, batches };
+    };
+
+    const handedOnOf = async (pipelineId: string) =>
+      (await batchesOf(pipelineId)).filter(({ type }) => type === 'ai.enrich');
+
+    it('writes its batches under its own key, and raises the counter while it holds its place', async () => {
+      const { pipelineId, batches } = await imaging();
+      const [first, second] = batches;
+      const stamped = await fannedOutAt(pipelineId);
+
+      await expect(
+        transitions.fanOut(first!.id, 1, [enrich('A')]),
+      ).resolves.toEqual({ holding: true, written: 1 });
+      await expect(
+        transitions.fanOut(second!.id, 1, [enrich('B')]),
+      ).resolves.toEqual({ holding: true, written: 1 });
+      // A retry of the first writes nothing.
+      await expect(
+        transitions.fanOut(first!.id, 1, [enrich('A')]),
+      ).resolves.toEqual({ holding: true, written: 0 });
+
+      expect(
+        (await handedOnOf(pipelineId)).map((job) => ({
+          key: job.idempotencyKey,
+          payload: job.payload,
+          pendingInPipeline: job.pendingInPipeline,
+          outbox: job.outbox.length,
+        })),
+      ).toEqual([
+        {
+          key: handedOnKey(pipelineKey(pipelineId, 'images', 0), 'enrich', 0),
+          payload: { skus: ['A'] },
+          pendingInPipeline: true,
+          outbox: 1,
+        },
+        {
+          key: handedOnKey(pipelineKey(pipelineId, 'images', 1), 'enrich', 0),
+          payload: { skus: ['B'] },
+          pendingInPipeline: true,
+          outbox: 1,
+        },
+      ]);
+      // The import's place, the two image batches' and the two handed on.
+      expect(await pendingOf(pipelineId)).toBe(5);
+      // The import's to stamp: an image batch's fan-out leaves it as it was.
+      expect(await fannedOutAt(pipelineId)).toEqual(stamped);
+    });
+
+    // Re-driven after it finished, the pipeline may have finished too: its
+    // batches would run outside every count.
+    it('writes nothing once it has given its place up', async () => {
+      const { pipelineId, batches } = await imaging({
+        pendingInPipeline: false,
+      });
+
+      await expect(
+        transitions.fanOut(batches[0]!.id, 1, [enrich('A')]),
+      ).resolves.toEqual({ holding: false, written: 0 });
+      expect(await handedOnOf(pipelineId)).toEqual([]);
+      expect(await pendingOf(pipelineId)).toBe(3);
+    });
   });
 
   // The last point at which a cancel leaves nothing behind: past it, a whole
