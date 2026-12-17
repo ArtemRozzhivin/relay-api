@@ -1265,7 +1265,13 @@ photo, K.8 the order of a pipeline's jobs. K.9 is measured afterwards, by hand.
   description, no attributes), and one with a photo whose color the name does not give. The same sample run on Sonnet 5.5 and Haiku 5.5 and compared.
   A batch of 20 timed against the 60 s timeout and `MAX_TOKENS`, its answers now several times
   longer: if it does not fit, the batch splits or the timeout grows. The cost per product
-  set against Pro's 5 000 products a month at $19.
+  set against Pro's 5 000 products a month at $19, and the "$0.013 a batch" in the README,
+  `deploy/.env.example` and BILLING_SPEC replaced, with the `AI_DAILY_BUDGET_USD` guide. Also
+  seen on the real model, which no test can show (review of 2026-12-17): that it takes a WebP
+  photo in base64 with the reply schema and the fallback beta; how it refuses with photos
+  attached; whether it copies or obeys text printed in a photo; and whether the key's
+  input-tokens-a-minute limit, with some 10 000 more tokens a request, binds before the 20
+  requests a minute `AI_QUEUE_LIMIT_MAX` assumes.
 
 ### Done when
 

@@ -69,6 +69,76 @@ const itemSchema = z.object({
 
 export type Enrichment = Omit<z.infer<typeof itemSchema>, 'sku'>;
 
+/**
+ * Every field of an answer, as `checkReply` reads it. The schema the API holds
+ * the model to is tested against this list: the fake never reads that schema,
+ * so a field missing from it would pass every test and fail every product on
+ * the real model.
+ */
+export const REPLY_FIELDS = Object.keys(itemSchema.shape) as ReadonlyArray<
+  keyof z.infer<typeof itemSchema>
+>;
+
+// What text printed in a photo could carry onto a store's page (§6.3d): a
+// link, an email, a phone number, markup. Refused unless the product's own
+// text has it, where the seller put it themselves. A phone number is compared
+// by its digits alone, since the model may space them differently. An email
+// is looked for before a link, which would match its domain.
+const SMUGGLED = [
+  {
+    what: 'an email',
+    pattern: /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g,
+    seen: (text: string) => text.toLowerCase(),
+  },
+  {
+    what: 'a link',
+    pattern:
+      /\b(?:https?:\/\/|www\.)\S+|\b[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)*\.[a-z]{2,24}\b/gi,
+    seen: (text: string) => text.toLowerCase(),
+  },
+  {
+    what: 'a phone number',
+    pattern: /\+?\d(?:[\s().-]*\d){8,}/g,
+    seen: (text: string) => text.replace(/\D/g, ''),
+  },
+  { what: 'markup', pattern: /[<>]/g, seen: (text: string) => text },
+] as const;
+
+const TEXT_FIELDS = [
+  'brand',
+  'color',
+  'material',
+  'size',
+  'seoTitle',
+  'seoDescription',
+  'generatedDescription',
+] as const satisfies readonly (keyof Enrichment)[];
+
+/**
+ * The first link, email, phone number or markup in an answer that the
+ * product's own `source` text does not hold, as a problem to tell the model.
+ */
+const smuggledInto = (answer: Enrichment, source: string) => {
+  const fields = [
+    ...TEXT_FIELDS.map((field) => [field, answer[field]] as const),
+    ...answer.tags.map((tag) => ['tags', tag] as const),
+  ];
+
+  for (const [field, value] of fields) {
+    for (const { what, pattern, seen } of SMUGGLED) {
+      const found = (value ?? '')
+        .match(pattern)
+        ?.find((match) => !seen(source).includes(seen(match)));
+
+      if (found !== undefined) {
+        return `${field}: holds ${what}, ${shown(found)}, that the product's text does not give; never copy text printed in a photo`;
+      }
+    }
+  }
+
+  return undefined;
+};
+
 export interface CheckedReply {
   answers: Map<string, Enrichment>;
   /** Why each requested sku without an answer has none. */
@@ -88,6 +158,10 @@ const skuOf = (item: unknown) =>
  * (§6.3d). Each item is checked on its own, so one bad answer costs only its
  * product.
  *
+ * An answer holding a link, an email, a phone number or markup its product's
+ * own text does not is refused: it can only have come from the photo, or been
+ * made up, and it would be published on the seller's page.
+ *
  * @returns every requested sku, either in `answers` or in `problems`. An item
  * about a sku the request did not name is dropped: there is no product of this
  * request to record it on. So is a description written for a product that has
@@ -96,9 +170,15 @@ const skuOf = (item: unknown) =>
  */
 export const checkReply = (
   { text, declined }: Pick<LlmReply, 'text' | 'declined'>,
-  products: readonly Pick<EnrichmentInput, 'sku' | 'description'>[],
+  products: readonly Pick<EnrichmentInput, 'sku' | 'name' | 'description'>[],
 ): CheckedReply => {
   const skus = products.map(({ sku }) => sku);
+  const sources = new Map(
+    products.map(({ sku, name, description }) => [
+      sku,
+      `${name}\n${description ?? ''}`,
+    ]),
+  );
   const described = new Set(
     products
       .filter(({ description }) => description !== null)
@@ -153,13 +233,19 @@ export const checkReply = (
 
     if (checked.success) {
       const { sku: answered, generatedDescription, ...fields } = checked.data;
-
-      answers.set(answered, {
+      const answer = {
         ...fields,
         generatedDescription: described.has(answered)
           ? null
           : generatedDescription,
-      });
+      };
+      const smuggled = smuggledInto(answer, sources.get(answered)!);
+
+      if (smuggled === undefined) {
+        answers.set(answered, answer);
+      } else {
+        problems.set(answered, smuggled);
+      }
     } else {
       problems.set(sku, describeIssues(checked.error));
     }

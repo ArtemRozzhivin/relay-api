@@ -642,7 +642,7 @@ describe('the image.process handler', () => {
           enrichmentInputHash: hashEnrichmentInput({
             name: 'DONE',
             description: null,
-            photo: null,
+            photoUrl: null,
           }),
         },
       });

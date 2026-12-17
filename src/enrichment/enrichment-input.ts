@@ -13,7 +13,7 @@ export interface EnrichmentSource {
    * The URL of the image whose sizes were made when it was asked, so the
    * photo it was shown; `null` when it had none ready.
    */
-  photo: string | null;
+  photoUrl: string | null;
 }
 
 /**
@@ -25,8 +25,8 @@ export interface EnrichmentSource {
 export const hashEnrichmentInput = ({
   name,
   description,
-  photo,
+  photoUrl,
 }: EnrichmentSource) =>
   createHash('sha256')
-    .update(JSON.stringify([ENRICHMENT_VERSION, name, description, photo]))
+    .update(JSON.stringify([ENRICHMENT_VERSION, name, description, photoUrl]))
     .digest('hex');

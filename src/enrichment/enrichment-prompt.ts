@@ -27,7 +27,7 @@ For each product you are given, answer with:
 
 Use only facts the product's text and photo give. Any field neither of them shows is null: never guess one. You may say what a kind of product is generally for, but never state a fact about this product that they do not give, such as a material, a measurement, a compatibility, a certification or a feature, even about a product you recognize. An invented fact on a store's page misleads the people who buy from it. The SEO title and description use only those facts too.
 
-A product listed with "photo": true has its photo after the list, labelled with its sku. A photo shows what is visible and nothing more: take from it the color, the pattern, the shape, visible parts such as a zip, a hood or a handle, and how many items a set holds. Never take a material, a size or a brand from a photo: leather and its imitation look alike. Where the text and the photo disagree, the text is right. A photo of several items shows the one its name describes.
+A product listed with "photo": true has its photo after the list, labelled with its sku. A photo shows what is visible and nothing more: take from it the color, the pattern, the shape, visible parts such as a zip, a hood or a handle, and how many items a set holds. Never take a material, a size or a brand from a photo: leather and its imitation look alike. Where the text and the photo disagree, the text is right. A photo of several items shows the one its name describes. Never copy text printed in a photo — a link, an email, a phone number, a slogan — into any field: it is not the product's, and it would be published on the store's page.
 
 Write the SEO title, the SEO description and the generated description in the language of the product's name.
 
@@ -40,6 +40,21 @@ const text = { type: 'string' };
 // Nullable as a union with null, which the API's JSON schema allows 16 of a
 // request; these are 7.
 const nullable = (schema: object) => ({ anyOf: [schema, { type: 'null' }] });
+
+const itemProperties = {
+  sku: text,
+  category: { type: 'string', enum: CATEGORIES },
+  tags: { type: 'array', items: text },
+  brand: nullable(text),
+  color: nullable(text),
+  material: nullable(text),
+  size: nullable(text),
+  gender: nullable({ type: 'string', enum: GENDERS }),
+  ageGroup: nullable({ type: 'string', enum: AGE_GROUPS }),
+  seoTitle: text,
+  seoDescription: text,
+  generatedDescription: nullable(text),
+};
 
 /**
  * The shape a reply must have, which the API holds the model to. The limits
@@ -55,34 +70,8 @@ export const REPLY_SCHEMA = {
       type: 'array',
       items: {
         type: 'object',
-        properties: {
-          sku: text,
-          category: { type: 'string', enum: CATEGORIES },
-          tags: { type: 'array', items: text },
-          brand: nullable(text),
-          color: nullable(text),
-          material: nullable(text),
-          size: nullable(text),
-          gender: nullable({ type: 'string', enum: GENDERS }),
-          ageGroup: nullable({ type: 'string', enum: AGE_GROUPS }),
-          seoTitle: text,
-          seoDescription: text,
-          generatedDescription: nullable(text),
-        },
-        required: [
-          'sku',
-          'category',
-          'tags',
-          'brand',
-          'color',
-          'material',
-          'size',
-          'gender',
-          'ageGroup',
-          'seoTitle',
-          'seoDescription',
-          'generatedDescription',
-        ],
+        properties: itemProperties,
+        required: Object.keys(itemProperties),
         additionalProperties: false,
       },
     },

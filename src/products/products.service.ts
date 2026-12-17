@@ -8,12 +8,10 @@ import { EntitlementsService } from '../billing/entitlements.service.js';
 import { productImageKey } from '../storage/object-keys.js';
 import { IMAGE_SIZES, type ImageSize } from '../images/image-output.js';
 import type { ListProductsQuery } from './products.schema.js';
-import {
-  hashEnrichmentInput,
-  type EnrichmentSource,
-} from '../enrichment/enrichment-input.js';
+import { hashEnrichmentInput } from '../enrichment/enrichment-input.js';
 import type { Enrichment } from '../enrichment/enrichment-reply.js';
 import {
+  enrichmentSourceOf,
   enrichmentState,
   imageState,
   type Conclusion,
@@ -59,6 +57,7 @@ export type ProductEnrichment =
   | { status: 'FAILED'; error: string | null };
 
 // What a failure leaves of an earlier answer, which was about older text.
+// Every field of an answer, or a later failure would leave one standing.
 const NO_ENRICHMENT = {
   category: null,
   tags: [],
@@ -71,12 +70,23 @@ const NO_ENRICHMENT = {
   seoTitle: null,
   seoDescription: null,
   generatedDescription: null,
-} satisfies Prisma.ProductUpdateManyMutationInput;
+} satisfies Record<keyof Enrichment, null | never[]> &
+  Prisma.ProductUpdateManyMutationInput;
+
+// What a product's image and enrichment states are read from (product-state).
+const STATE_COLUMNS = {
+  sku: true,
+  name: true,
+  description: true,
+  imageUrl: true,
+  imageStatus: true,
+  imageSourceUrl: true,
+  enrichmentStatus: true,
+  enrichmentInputHash: true,
+} satisfies Prisma.ProductSelect;
 
 /** What a product was enriched from, which its record is conditional on. */
-interface EnrichedFrom extends EnrichmentSource {
-  id: string;
-}
+type EnrichedFrom = { id: string } & Parameters<typeof enrichmentSourceOf>[0];
 
 /** One product as an import writes it, after its row has been validated. */
 export interface ProductRow {
@@ -228,16 +238,7 @@ export class ProductsService {
   forPipeline(userId: string, skus: string[]) {
     return this.prisma.product.findMany({
       where: { userId, sku: { in: skus } },
-      select: {
-        sku: true,
-        name: true,
-        description: true,
-        enrichmentStatus: true,
-        enrichmentInputHash: true,
-        imageUrl: true,
-        imageStatus: true,
-        imageSourceUrl: true,
-      },
+      select: STATE_COLUMNS,
     });
   }
 
@@ -249,25 +250,19 @@ export class ProductsService {
   forEnrichment(userId: string, skus: string[]) {
     return this.prisma.product.findMany({
       where: { userId, sku: { in: skus } },
-      select: {
-        id: true,
-        sku: true,
-        name: true,
-        description: true,
-        imageUrl: true,
-        imageStatus: true,
-        imageSourceUrl: true,
-        enrichmentStatus: true,
-        enrichmentInputHash: true,
-      },
+      select: { id: true, ...STATE_COLUMNS },
       orderBy: { sku: 'asc' },
     });
   }
 
   /**
    * Records what the model read from a product — only while it still has the
-   * name and description it was read from. An import that changed either
-   * meanwhile wins: the answer is about text the product no longer has.
+   * name, description and image columns it was read with. An import that
+   * changed its text, or an image made or replaced meanwhile, wins: the answer
+   * is about a product that is no longer there, and a newer job may already
+   * have answered about the one that is. Recorded as made from the photo the
+   * product had ready, even when the model was not shown it — its file gone,
+   * or the photo declined: asking again would meet the same file or refusal.
    * Never writes `description`: a generated one has its own column (D36).
    *
    * @param client the transaction the job's tally is written in, so the
@@ -290,7 +285,7 @@ export class ProductsService {
   /**
    * Records that the model gave no usable answer for a product, and why, under
    * the same condition as `recordEnrichmentReady`, and never over a READY
-   * answer made from the same text: of two jobs that raced on one product, the
+   * answer made from the same input: of two jobs that raced on one product, the
    * one that got an answer wins. `error` is shown to the product's owner.
    * Clears everything an earlier answer wrote, which was about older text.
    *
@@ -312,21 +307,24 @@ export class ProductsService {
   private async recordEnrichment(
     client: Prisma.TransactionClient,
     userId: string,
-    { id, name, description, photo }: EnrichedFrom,
+    product: EnrichedFrom,
     data: Prisma.ProductUpdateManyMutationInput,
   ) {
-    const inputHash = hashEnrichmentInput({ name, description, photo });
+    const { id, name, description, imageUrl, imageSourceUrl, imageStatus } =
+      product;
+    const inputHash = hashEnrichmentInput(enrichmentSourceOf(product));
     const { count } = await client.product.updateMany({
       where: {
         id,
         userId,
         name,
         description,
-        // An answer about a photo is kept only while that photo is the
-        // product's: a newer job may have answered about the one it has now.
-        ...(photo === null
-          ? {}
-          : { imageUrl: photo, imageSourceUrl: photo, imageStatus: 'READY' }),
+        // All three, whether or not the answer was made from a photo: one made
+        // without, by a job that started before the image was, must not
+        // replace an answer a newer job made from it.
+        imageUrl,
+        imageSourceUrl,
+        imageStatus,
         ...(data.enrichmentStatus === 'FAILED'
           ? {
               OR: notReady(

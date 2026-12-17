@@ -40,7 +40,7 @@ describe('imageState', () => {
 describe('enrichmentState', () => {
   const text = { name: 'Mug', description: 'Blue' };
   const noImage = { imageUrl: null, imageStatus: null, imageSourceUrl: null };
-  const current = hashEnrichmentInput({ ...text, photo: null });
+  const current = hashEnrichmentInput({ ...text, photoUrl: null });
 
   it.each([
     [
@@ -55,7 +55,7 @@ describe('enrichmentState', () => {
         enrichmentInputHash: hashEnrichmentInput({
           ...text,
           name: 'Cup',
-          photo: null,
+          photoUrl: null,
         }),
       },
       'PENDING',
@@ -78,7 +78,7 @@ describe('enrichmentState', () => {
   const url = 'https://shop.example/mug.jpg';
   const made = { imageStatus: 'READY', imageSourceUrl: url } as const;
   const from = (photo: string | null) =>
-    hashEnrichmentInput({ ...text, photo });
+    hashEnrichmentInput({ ...text, photoUrl: photo });
 
   it.each([
     ['from its photo', { imageUrl: url, ...made }, from(url), 'READY'],

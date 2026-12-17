@@ -20,7 +20,7 @@ import { RetryableJobError } from '../../../common/errors/app-error.js';
 import { describeError } from '../../../common/errors/describe-error.js';
 import {
   hasImageForCurrentUrl,
-  isEnrichedForCurrentText,
+  isEnrichedForCurrentInput,
 } from '../../../products/product-state.js';
 import { enrichBatches } from '../enrich-batches.js';
 import { ProductTally } from '../product-tally.js';
@@ -200,7 +200,7 @@ export class ImageProcessJobHandler extends JobHandler<
 
     return enrichBatches(
       products
-        .filter((product) => !isEnrichedForCurrentText(product))
+        .filter((product) => !isEnrichedForCurrentInput(product))
         .map(({ sku }) => sku),
     );
   }

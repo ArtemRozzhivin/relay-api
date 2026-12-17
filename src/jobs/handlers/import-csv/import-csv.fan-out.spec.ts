@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { FanOutPlan, type FanOutProduct } from './import-csv.fan-out.js';
 import { hashEnrichmentInput } from '../../../enrichment/enrichment-input.js';
-import { enrichmentPhoto } from '../../../products/product-state.js';
+import { enrichmentSourceOf } from '../../../products/product-state.js';
 
 const product = (
   sku: string,
@@ -28,11 +28,7 @@ const enriched = (sku: string, fields: Partial<FanOutProduct> = {}) => {
   return {
     ...base,
     enrichmentStatus: 'READY' as const,
-    enrichmentInputHash: hashEnrichmentInput({
-      name: base.name,
-      description: base.description,
-      photo: enrichmentPhoto(base),
-    }),
+    enrichmentInputHash: hashEnrichmentInput(enrichmentSourceOf(base)),
   };
 };
 

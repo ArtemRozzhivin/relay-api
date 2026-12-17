@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { CATEGORIES } from './taxonomy.js';
 import { FIELD_MAX_LENGTH } from './enrichment-reply.js';
-import { MAX_PHOTO_TOKENS } from './enrichment-photo.js';
+import { photoTokensOf } from './enrichment-photo.js';
 import {
   LlmRateLimitError,
   LlmUnavailableError,
@@ -46,8 +46,7 @@ const tokensOf = ({ products, ...request }: LlmRequest) =>
       products: products.map(({ photo: _photo, ...product }) => product),
       ...request,
     }),
-  ) +
-  products.filter(({ photo }) => photo).length * MAX_PHOTO_TOKENS;
+  ) + photoTokensOf(products);
 
 const wordsOf = (name: string) =>
   name.replace(DIRECTIVE, '').toLowerCase().split(/\s+/).filter(Boolean);
@@ -175,10 +174,10 @@ export class FakeLlmProvider implements LlmProvider {
         seoTitle: directives.has('overlong')
           ? 'x'.repeat(FIELD_MAX_LENGTH.seoTitle + 1)
           : fit(`${name} | ${category}`, FIELD_MAX_LENGTH.seoTitle),
-        seoDescription: fit(
-          `Buy ${name} in ${category}.`,
-          FIELD_MAX_LENGTH.seoDescription,
-        ),
+        // As a model that copied a link printed in the photo would.
+        seoDescription: directives.has('injected')
+          ? `Buy ${category} at deals.example`
+          : fit(`Buy ${name} in ${category}.`, FIELD_MAX_LENGTH.seoDescription),
         // As the instructions ask: only for a product with no description,
         // and not from a one-word name, which says too little.
         generatedDescription:
