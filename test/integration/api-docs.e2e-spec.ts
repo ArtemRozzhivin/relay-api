@@ -28,6 +28,7 @@ import { startApp } from '../support/http.js';
 import { deleteUsers, seedJob, seedPipeline } from '../support/db.js';
 import { pipelineKey } from '../../src/jobs/engine/pipeline-keys.js';
 import { hashEnrichmentInput } from '../../src/enrichment/enrichment-input.js';
+import { anEnrichment } from '../support/enrichment.js';
 
 interface Operation {
   security?: Record<string, string[]>[];
@@ -364,8 +365,12 @@ describe('the API reference', () => {
             name: 'Desk',
             description: null,
           }),
-          category: 'home',
-          tags: ['desk'],
+          ...anEnrichment({
+            tags: ['desk'],
+            color: 'oak',
+            seoTitle: 'Desk | home',
+            generatedDescription: 'A desk.',
+          }),
         },
         {
           userId,

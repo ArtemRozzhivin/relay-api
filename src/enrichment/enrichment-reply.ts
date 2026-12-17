@@ -1,8 +1,12 @@
 import { z } from 'zod';
-import { ProductCategory } from '../generated/prisma/enums.js';
+import {
+  AgeGroup,
+  Gender,
+  ProductCategory,
+} from '../generated/prisma/enums.js';
 import { storableText } from '../common/validation/storable-text.js';
 import { describeIssues } from '../common/validation/describe-issues.js';
-import type { LlmReply } from './llm-provider.js';
+import type { EnrichmentInput, LlmReply } from './llm-provider.js';
 
 // A reason is shown to the product's owner, and the model chose the value.
 const shown = (value: unknown) =>
@@ -11,17 +15,69 @@ const shown = (value: unknown) =>
 export const MAX_TAGS = 5;
 export const TAG_MAX_LENGTH = 30;
 
+/**
+ * The most characters each text field may hold. The instructions tell the
+ * model, since a JSON schema the API enforces cannot carry a length, and
+ * `checkReply` refuses anything longer.
+ */
+export const FIELD_MAX_LENGTH = {
+  brand: 50,
+  color: 40,
+  material: 60,
+  size: 30,
+  seoTitle: 60,
+  seoDescription: 160,
+  generatedDescription: 1000,
+} as const;
+
 const replySchema = z.object({ items: z.array(z.unknown()) });
+
+// A model's "nothing" may come as an empty string as well as null.
+const optionalText = (max: number) =>
+  storableText()
+    .trim()
+    .max(max)
+    .nullable()
+    .transform((value) => value || null);
+
+const requiredText = (max: number) => storableText().trim().min(1).max(max);
+
+// Exact, as the category is: a value in other capitals is refused, and the
+// corrective request says why.
+const oneOf = <Values extends Record<string, string>>(
+  values: Values,
+  what: string,
+) =>
+  z.enum(values, {
+    error: (issue) => `${shown(issue.input)} is not one of the ${what}`,
+  });
 
 const itemSchema = z.object({
   sku: z.string(),
-  category: z.enum(ProductCategory, {
-    error: (issue) => `${shown(issue.input)} is not one of the categories`,
-  }),
+  category: oneOf(ProductCategory, 'categories'),
   tags: z.array(storableText().trim().min(1).max(TAG_MAX_LENGTH)).max(MAX_TAGS),
+  brand: optionalText(FIELD_MAX_LENGTH.brand),
+  color: optionalText(FIELD_MAX_LENGTH.color),
+  material: optionalText(FIELD_MAX_LENGTH.material),
+  size: optionalText(FIELD_MAX_LENGTH.size),
+  gender: oneOf(Gender, 'genders').nullable(),
+  ageGroup: oneOf(AgeGroup, 'age groups').nullable(),
+  seoTitle: requiredText(FIELD_MAX_LENGTH.seoTitle),
+  seoDescription: requiredText(FIELD_MAX_LENGTH.seoDescription),
+  generatedDescription: optionalText(FIELD_MAX_LENGTH.generatedDescription),
 });
 
 export type Enrichment = Omit<z.infer<typeof itemSchema>, 'sku'>;
+
+/**
+ * Every field of an answer, as `checkReply` reads it. The schema the API holds
+ * the model to is tested against this list: the fake never reads that schema,
+ * so a field missing from it would pass every test and fail every product on
+ * the real model.
+ */
+export const REPLY_FIELDS = Object.keys(itemSchema.shape) as ReadonlyArray<
+  keyof z.infer<typeof itemSchema>
+>;
 
 export interface CheckedReply {
   answers: Map<string, Enrichment>;
@@ -38,18 +94,27 @@ const skuOf = (item: unknown) =>
     : undefined;
 
 /**
- * Reads a model's reply to a request about `skus`, trusting nothing in it
+ * Reads a model's reply to a request about `products`, trusting nothing in it
  * (§6.3d). Each item is checked on its own, so one bad answer costs only its
  * product.
  *
  * @returns every requested sku, either in `answers` or in `problems`. An item
  * about a sku the request did not name is dropped: there is no product of this
- * request to record it on.
+ * request to record it on. So is a description written for a product that has
+ * its own: it harms nothing, and refusing it would pay for a corrective
+ * request.
  */
 export const checkReply = (
   { text, declined }: Pick<LlmReply, 'text' | 'declined'>,
-  skus: readonly string[],
+  products: readonly Pick<EnrichmentInput, 'sku' | 'description'>[],
 ): CheckedReply => {
+  const skus = products.map(({ sku }) => sku);
+  const described = new Set(
+    products
+      .filter(({ description }) => description !== null)
+      .map(({ sku }) => sku),
+  );
+
   const everyOne = (problem: string) => ({
     answers: new Map<string, Enrichment>(),
     problems: new Map(skus.map((sku) => [sku, problem])),
@@ -97,9 +162,13 @@ export const checkReply = (
     const checked = itemSchema.safeParse(item);
 
     if (checked.success) {
-      answers.set(sku, {
-        category: checked.data.category,
-        tags: checked.data.tags,
+      const { sku: answered, generatedDescription, ...fields } = checked.data;
+
+      answers.set(answered, {
+        ...fields,
+        generatedDescription: described.has(answered)
+          ? null
+          : generatedDescription,
       });
     } else {
       problems.set(sku, describeIssues(checked.error));

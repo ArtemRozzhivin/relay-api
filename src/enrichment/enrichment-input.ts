@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 
 // Raised when the instructions or the categories change, so that every
-// product's enrichment reads as out of date and the next run asks again.
-const ENRICHMENT_VERSION = 2;
+// product's enrichment reads as out of date and the next run asks again: to 3
+// for PK's attributes, SEO pair and description.
+const ENRICHMENT_VERSION = 3;
 
 /**
  * Names what a product's enrichment is made from: its name, its description

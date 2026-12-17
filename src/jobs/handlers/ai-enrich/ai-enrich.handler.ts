@@ -283,9 +283,6 @@ export class AiEnrichJobHandler extends JobHandler<PayloadOf<'ai.enrich'>> {
       estimatedCostUsd: estimateCostUsd(this.llm.price, reply),
     });
 
-    return checkReply(
-      reply,
-      products.map(({ sku }) => sku),
-    );
+    return checkReply(reply, products);
   }
 }

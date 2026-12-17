@@ -33,6 +33,7 @@ in a runnable, demonstrable state.
 - [x] **PJ** · A real model for `ai.enrich`
 - [x] **PH** · Presentation — README, diagram, demo
 - [x] **PI** · Billing
+- [ ] **PK** · Richer enrichment — attributes, an SEO title and meta, a description when missing
 
 - **PG** · Dashboard — owner's track, not planned here
 
@@ -40,7 +41,7 @@ M1–M11 are the engine; PA–PI are the product built on it. They are lettered,
 because **they do not run in numeric order**:
 
 ```
-M7 ✓ → M9 ✓ → PA ✓ → PB ✓ → PC ✓ → M8 ✓ → PD ✓ → PE ✓ → PF ✓ → PJ ✓ → M10 ✓ → M11 ✓ → PH ✓ → PI ✓
+M7 ✓ → M9 ✓ → PA ✓ → PB ✓ → PC ✓ → M8 ✓ → PD ✓ → PE ✓ → PF ✓ → PJ ✓ → M10 ✓ → M11 ✓ → PH ✓ → PI ✓ → PK
 ```
 
 M9 comes before PA because PA–PE add roughly twenty acceptance criteria and the suite already
@@ -1151,6 +1152,127 @@ I.1 and I.2 need no Stripe account, so they come first while the owner sets one 
 - [x] Access is never granted without a verified webhook — `billing-webhook.e2e-spec.ts` refuses
   an event unsigned, signed with another secret, changed after signing or more than five minutes
   old, storing nothing; `billing.e2e-spec.ts`: a checkout grants nothing
+
+# PK · Richer enrichment
+
+**Goal:** `ai.enrich` gives a seller more than a category and tags: the product's attributes, a
+title and meta description for search results, and a description for a product that has none,
+read from its text and its photo. Added 2026-12-16 at the owner's request, after the backend was
+closed; the photo joined it on 2026-12-17.
+**Spec:** §4.7, §6.3d, §6.3e, D36 (written in K.1) · _Consumes: D36._
+
+**What the model is given:** each product's sku, name and description, and its photo once
+`image.process` has made it — the `medium` copy, at most 600 px a side, so at most 484 tokens.
+Every new field is read from those and from nothing else: no price, no web search.
+
+**Three pull requests,** each into `dev` and each on the one before: K.1–K.6 the text, K.7 the
+photo, K.8 the order of a pipeline's jobs. K.9 is measured afterwards, by hand.
+
+| Field | What | Longest | Empty (`null`) when |
+|---|---|---|---|
+| `brand` | as the text writes it | 50 | the text names none |
+| `color` | as a shopper says it: `black`, `navy/white` | 40 | neither the text nor the photo shows one |
+| `material` | `cotton`, `stainless steel` | 60 | the text names none |
+| `size` | as the text writes it: `42`, `M`, `500 ml` | 30 | the text names none |
+| `gender` | `male`, `female` or `unisex` | — | the text neither states nor plainly implies it (`men's` implies it) |
+| `ageGroup` | `adult`, `kids`, `toddler`, `infant` or `newborn` | — | the same |
+| `seoTitle` | the title a search result shows | 60 | never: every product gets one |
+| `seoDescription` | the meta description under it | 160 | never |
+| `generatedDescription` | 2–4 sentences from the facts in the name and the photo | 1 000 | the product has a description of its own, or its name and photo say too little to describe it (`Mug`, `SKU-4471`, no photo) |
+
+`gender` and `ageGroup` take Google Shopping's values, so a feed can carry them as they are.
+
+**The rules the instructions and the check hold:**
+- **Facts only from the text.** What the name and description do not state is `null`. The
+  model's general knowledge may say what a kind of product is for, never a fact about this one:
+  no material, measurement, compatibility or certification the text does not give, even for a
+  product it recognises. An invented fact on a store's page is false advertising.
+- **A photo shows what is visible, nothing more:** color, pattern, shape, visible parts (a zip, a
+  hood, a handle), how many items a set holds. Never a material — leather and its imitation look
+  alike — a size, or a brand the text does not name. The text wins where the two disagree.
+- **The owner's `description` is never written.** The generated one has a column of its own:
+  the seller's text stays theirs; `description` is in the enrichment hash, so writing it would
+  make the product read as changed and enrich itself again; and a re-import of the same file
+  would erase it.
+- A generated description for a product that has its own is dropped, not refused: it harms
+  nothing, and refusing it would pay for a corrective request.
+- A value over its length, or outside its enum, is refused as an off-list category is: one
+  corrective request, then `FAILED`.
+
+### Tasks
+
+- [x] **K.1 · The columns** — a migration: enums `Gender` and `AgeGroup`, the nine nullable
+  columns on `Product`, each set only when `enrichmentStatus = 'READY'`, by a CHECK, as `tags`
+  are. TECH_SPEC §4.7, and **D36**: columns, not one JSON column, since two of them are enums the
+  database should hold to, and a later filter by brand or color is then a plain query.
+  Integration tests: each CHECK and each enum refuses.
+- [x] **K.2 · The question and the check** — the instructions rewritten with the fields, their
+  limits and the facts-only rule, and told to write a description only for a product whose
+  `description` is `null`. `REPLY_SCHEMA` gains the fields, nullable, with the two enums as
+  enums; the lengths are in the instructions and in `checkReply`, as the tags' are.
+  `ENRICHMENT_VERSION` goes to 3, so every product is asked again the next time it is named.
+  Unit tests: each limit refused with a reason the corrective request can use; `null` accepted
+  where the table allows it and refused for the SEO pair; a description for a product with one
+  dropped.
+- [x] **K.3 · The fake** — deterministic answers for every new field: the brand the name's first
+  word, a color, size or gender only when the name holds one of a short list of words, the SEO
+  pair built from the name and category, and a description only for a product without one. A
+  directive, `[llm:overlong]`, answers with a 61-character SEO title, and A19 gains it: refused,
+  asked again, never stored.
+- [x] **K.4 · Recorded** — `recordEnrichmentReady` writes every field;
+  `recordEnrichmentFailed` clears them, as it clears the category and tags. Integration tests in
+  `ai-enrich.e2e-spec.ts`: every field written; the owner's description never touched; a
+  generated description only for a product without one; a product re-imported with a
+  description reads as `PENDING`, and its next enrichment clears the generated one.
+- [x] **K.5 · Shown** — in `GET /products`, `enrichment` when `READY` gains `attributes`
+  (the six, each `null` when unknown), `seo: { title, description }` and
+  `generatedDescription`. The OpenAPI schema with it; a dated bullet and the product's shape in
+  `relay-front/docs/relay/api.md`. Integration tests on the response.
+- [x] **K.6 · The spec and the README** — §6.3d rewritten for the new fields and rules; §18; the
+  README's lines on enrichment.
+  ```
+  _Done 2026-12-17. K.2–K.5 are one commit: the check's answer is the type the API shows and the
+  write stores, so none of them builds alone. Enum values are checked exactly, as the category's
+  are, though the API does not promise their capitals: a wrong one gets the corrective request._
+  ```
+- [ ] **K.7 · The photo** — the worker reads the `medium` copy of each product whose image is
+  `READY` for its current URL and sends it, as base64, beside that product's text; one whose
+  image failed, or that has none, is asked from its text. The instructions say what a photo may
+  and may not tell. The enrichment hash takes in the photo's source URL, so a new photo asks
+  again. A refusal sends the corrective request without photos: one photo a model declines
+  would otherwise fail its 19 neighbours twice. A timed-out request counts each photo at
+  Claude's `⌈w/28⌉ × ⌈h/28⌉` tokens in its worst case. The fake answers a product with a photo
+  so a test can tell it was seen. An `ai.enrich` submitted on its own uses a photo that is ready
+  and does not wait for one.
+- [ ] **K.8 · Photos first in a pipeline** — the import's fan-out sends a product whose image is
+  not yet `READY` to an `image.process` batch only; that batch, as it ends, writes the
+  `ai.enrich` batches for its products — each image it made or failed — raising `pendingChildren`
+  while it still holds its own 1, as the import does (D24), under keys
+  `pipeline:<id>:images:<n>:enrich:<m>`, guarded as the import's fan-out is. A product without
+  an image, or whose image is already `READY`, is batched for `ai.enrich` by the import, as now.
+  A dead-lettered image batch hands nothing on; re-driving it does. A23 and A24 gain the image
+  batch's fan-out: written once, and the pipeline not lost.
+- [ ] **K.9 · Measured** — later, by hand, billed to the owner's key. `npm run test:live` asks
+  about products whose answers are known: a named brand, a `men's` product, `Mug` alone (no
+  description, no attributes), and one with a photo whose color the name does not give. The same sample run on Sonnet 5.5 and Haiku 5.5 and compared.
+  A batch of 20 timed against the 60 s timeout and `MAX_TOKENS`, its answers now several times
+  longer: if it does not fit, the batch splits or the timeout grows. The cost per product
+  set against Pro's 5 000 products a month at $19.
+
+### Done when
+
+- [ ] An imported catalog comes back with attributes and an SEO title and meta for each product,
+  and a description only for those that had none
+- [ ] Enrichment never changes the owner's own text
+- [ ] An answer outside a limit is refused and asked again, never stored (A19)
+- [ ] In a pipeline, a product with a photo is enriched after its photo is made, and from it
+- [ ] A product whose text and photo say too little gets no description and no attributes rather
+  than invented ones — on the real model, in K.9
+
+**Not in this phase:** an export, accepting or editing a suggestion in Relay, filtering by
+attribute, translations, attributes from columns of the import file.
+
+---
 
 # Later · What the review fixes parked
 
