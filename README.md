@@ -20,8 +20,10 @@ those claims has a test that kills real processes to prove it.
 - **Product images.** The worker downloads each product's image from the seller's URL through a
   guard that reaches only public addresses, so a URL cannot point it at the cloud metadata
   service, and stores three WebP sizes in S3.
-- **AI enrichment.** A language model gives each product a category from a fixed list and some
-  tags, and every answer is checked before anything is written. The model is Claude when you give
+- **AI enrichment.** A language model gives each product a category from a fixed list, some tags,
+  its attributes (brand, color, material, size, gender, age group), a title and description for
+  search results, and a description where it has none — all from the product's own text, never
+  guessed — and every answer is checked before anything is written. The model is Claude when you give
   the worker a key, and otherwise a deterministic fake that needs no key and costs nothing.
 - **Pipelines.** `POST /pipelines` imports a catalog, fans out into enrichment and image batches,
   and sums up what they did once the last one finishes.
@@ -99,7 +101,7 @@ nothing.
 | An import killed mid-file resumes rather than restarts    | `SIGKILL` while a batch is held on a row lock (A14)               |
 | The same file submitted twice imports once                | Two submits, one key, one catalog (A15)                           |
 | One request id finds everything it caused, in both logs   | A job fails, is re-driven; both processes' logs read back (A28)   |
-| A model's answer is checked before anything is written    | Cut-off JSON and a category outside the list (A19)                |
+| A model's answer is checked before anything is written    | Cut-off JSON, an unlisted category, an overlong title (A19)       |
 | A provider's rate limit slows only the jobs that call it  | AI jobs limited to 1 a second; other jobs run at once (A29)       |
 | A busy AI provider slows the queue and fails no job       | A 429 on a one-attempt job: the queue waits, the job runs (A20)   |
 | Enriching an unchanged product again costs nothing        | A second run on the same text asks the model nothing (A21)        |
@@ -125,7 +127,7 @@ The full list, with the SQL each test checks, is §14 of the
 | A release | About 4 minutes from a green CI to live: the images built in 3, the server switched in 55 s |
 | A restore | The server's nightly dump, 32 KB, into an empty database in 3 s, every table equal by count and checksum |
 | AI cost | $0.013 a batch of 20 products on Claude Sonnet, about $3.20 for a full store of 5 000 |
-| Tests | 1008: 429 unit, 530 integration and 49 assertions. 94% of lines and 88% of branches covered by the unit and integration tiers together |
+| Tests | 1039: 447 unit, 542 integration and 50 assertions. 94% of lines and 88% of branches covered by the unit and integration tiers together |
 
 The load figures come from k6 against _the box_: the API, two workers and Redis on two pinned
 cores and 4 GB, in Docker on a laptop ([§15.3](docs/TECH_SPEC.md#153-phase-10--written-2026-11-26)).

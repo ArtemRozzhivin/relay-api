@@ -1201,12 +1201,12 @@ photo, K.8 the order of a pipeline's jobs. K.9 is measured afterwards, by hand.
 
 ### Tasks
 
-- [ ] **K.1 · The columns** — a migration: enums `Gender` and `AgeGroup`, the nine nullable
+- [x] **K.1 · The columns** — a migration: enums `Gender` and `AgeGroup`, the nine nullable
   columns on `Product`, each set only when `enrichmentStatus = 'READY'`, by a CHECK, as `tags`
   are. TECH_SPEC §4.7, and **D36**: columns, not one JSON column, since two of them are enums the
   database should hold to, and a later filter by brand or color is then a plain query.
   Integration tests: each CHECK and each enum refuses.
-- [ ] **K.2 · The question and the check** — the instructions rewritten with the fields, their
+- [x] **K.2 · The question and the check** — the instructions rewritten with the fields, their
   limits and the facts-only rule, and told to write a description only for a product whose
   `description` is `null`. `REPLY_SCHEMA` gains the fields, nullable, with the two enums as
   enums; the lengths are in the instructions and in `checkReply`, as the tags' are.
@@ -1214,22 +1214,27 @@ photo, K.8 the order of a pipeline's jobs. K.9 is measured afterwards, by hand.
   Unit tests: each limit refused with a reason the corrective request can use; `null` accepted
   where the table allows it and refused for the SEO pair; a description for a product with one
   dropped.
-- [ ] **K.3 · The fake** — deterministic answers for every new field: the brand the name's first
+- [x] **K.3 · The fake** — deterministic answers for every new field: the brand the name's first
   word, a color, size or gender only when the name holds one of a short list of words, the SEO
   pair built from the name and category, and a description only for a product without one. A
   directive, `[llm:overlong]`, answers with a 61-character SEO title, and A19 gains it: refused,
   asked again, never stored.
-- [ ] **K.4 · Recorded** — `recordEnrichmentReady` writes every field;
+- [x] **K.4 · Recorded** — `recordEnrichmentReady` writes every field;
   `recordEnrichmentFailed` clears them, as it clears the category and tags. Integration tests in
   `ai-enrich.e2e-spec.ts`: every field written; the owner's description never touched; a
   generated description only for a product without one; a product re-imported with a
   description reads as `PENDING`, and its next enrichment clears the generated one.
-- [ ] **K.5 · Shown** — in `GET /products`, `enrichment` when `READY` gains `attributes`
+- [x] **K.5 · Shown** — in `GET /products`, `enrichment` when `READY` gains `attributes`
   (the six, each `null` when unknown), `seo: { title, description }` and
   `generatedDescription`. The OpenAPI schema with it; a dated bullet and the product's shape in
   `relay-front/docs/relay/api.md`. Integration tests on the response.
-- [ ] **K.6 · The spec and the README** — §6.3d rewritten for the new fields and rules; §18; the
+- [x] **K.6 · The spec and the README** — §6.3d rewritten for the new fields and rules; §18; the
   README's lines on enrichment.
+  ```
+  _Done 2026-12-17. K.2–K.5 are one commit: the check's answer is the type the API shows and the
+  write stores, so none of them builds alone. Enum values are checked exactly, as the category's
+  are, though the API does not promise their capitals: a wrong one gets the corrective request._
+  ```
 - [ ] **K.7 · The photo** — the worker reads the `medium` copy of each product whose image is
   `READY` for its current URL and sends it, as base64, beside that product's text; one whose
   image failed, or that has none, is asked from its text. The instructions say what a photo may
