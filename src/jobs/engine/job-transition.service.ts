@@ -586,7 +586,7 @@ export class JobTransitionService {
    *
    * The import numbers its batches under the pipeline, and stamps
    * `fannedOutAt`; an image batch handing its products on numbers them under
-   * its own key (K.8).
+   * its own key (K.8). A job that has fanned out once writes nothing more.
    *
    * @returns how many batches were written, and whether the job held its place
    * at all; `null` when this attempt no longer owns the job or has been asked
@@ -633,6 +633,16 @@ export class JobTransitionService {
           fromImport
             ? pipelineKey(pipelineId, stage, n)
             : handedOnKey(idempotencyKey, stage, n);
+
+        // A job fans out once. A retry after its fan-out committed would plan
+        // from the products as they are by then, and could name ones a batch
+        // it already wrote is asking about — an import's image batch may have
+        // handed them on meanwhile — and the model would be paid twice.
+        if (
+          await this.hasFannedOut(tx, userId, pipelineId, fromImport, keyOf)
+        ) {
+          return { holding: true, written: 0 };
+        }
 
         const numbered = new Map<string, number>();
         const rows = batches.map(({ stage, type, payload }) => {
@@ -691,6 +701,35 @@ export class JobTransitionService {
       },
       { timeout: FAN_OUT_TIMEOUT_MS },
     );
+  }
+
+  // The import by the stamp its fan-out leaves, even one that needed no batch;
+  // any other job by the first batch of a stage it hands on.
+  private async hasFannedOut(
+    tx: Prisma.TransactionClient,
+    userId: string,
+    pipelineId: string,
+    fromImport: boolean,
+    keyOf: (stage: PipelineStage, n: number) => string,
+  ) {
+    if (fromImport) {
+      const { fannedOutAt } = await tx.pipeline.findUniqueOrThrow({
+        where: { id: pipelineId },
+        select: { fannedOutAt: true },
+      });
+
+      return fannedOutAt !== null;
+    }
+
+    const written = await tx.job.findFirst({
+      where: {
+        userId,
+        idempotencyKey: { in: [keyOf('enrich', 0), keyOf('images', 0)] },
+      },
+      select: { id: true },
+    });
+
+    return written !== null;
   }
 
   /**

@@ -174,25 +174,26 @@ describe("a pipeline's fan-out", () => {
     expect(await pendingOf(pipelineId)).toBe(4);
   });
 
-  it('writes, and counts, only the batches an earlier run did not', async () => {
-    const { pipelineId, importJobId } = await importing();
+  // A retry plans from the products as they are by then: since K.8 it may
+  // name products an image batch has meanwhile made ready and handed on, which
+  // a second batch would pay the model for again.
+  it.each([
+    ['batches the first did not', [enrich('A')]],
+    ['a batch, after a first that needed none', []],
+  ])(
+    'writes nothing once it has fanned out, not even %s',
+    async (_what, first) => {
+      const { pipelineId, importJobId } = await importing();
 
-    await transitions.fanOut(importJobId, 1, [enrich('A')]);
+      await transitions.fanOut(importJobId, 1, first);
 
-    await expect(
-      transitions.fanOut(importJobId, 1, [enrich('A'), enrich('B')]),
-    ).resolves.toEqual({ holding: true, written: 1 });
-
-    const batches = await batchesOf(pipelineId);
-
-    expect(batches.map(({ payload }) => payload)).toEqual([
-      { skus: ['A'] },
-      { skus: ['B'] },
-    ]);
-    // One delivery each: the batch the first run wrote is not sent again.
-    expect(batches.map(({ outbox }) => outbox.length)).toEqual([1, 1]);
-    expect(await pendingOf(pipelineId)).toBe(3);
-  });
+      await expect(
+        transitions.fanOut(importJobId, 1, [enrich('A'), enrich('B')]),
+      ).resolves.toEqual({ holding: true, written: 0 });
+      expect(await batchesOf(pipelineId)).toHaveLength(first.length);
+      expect(await pendingOf(pipelineId)).toBe(1 + first.length);
+    },
+  );
 
   it.each([
     ['a lease another attempt has moved on from', 0, {}],
@@ -273,9 +274,9 @@ describe("a pipeline's fan-out", () => {
       await expect(
         transitions.fanOut(second!.id, 1, [enrich('B')]),
       ).resolves.toEqual({ holding: true, written: 1 });
-      // A retry of the first writes nothing.
+      // A retry of the first writes nothing, not even a batch it did not.
       await expect(
-        transitions.fanOut(first!.id, 1, [enrich('A')]),
+        transitions.fanOut(first!.id, 1, [enrich('A'), enrich('C')]),
       ).resolves.toEqual({ holding: true, written: 0 });
 
       expect(
