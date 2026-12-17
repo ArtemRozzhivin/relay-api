@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CATEGORIES } from './taxonomy.js';
 import { FakeLlmProvider, SLOW_REPLY_MS } from './fake-llm.provider.js';
+import { checkReply } from './enrichment-reply.js';
 import {
   LlmRateLimitError,
   LlmUnavailableError,
@@ -22,7 +23,10 @@ const mug = product('MUG-1', 'Stoneware Mug');
 const itemsOf = (text: string) =>
   (
     JSON.parse(text) as {
-      items: { sku: string; category: string; tags: string[] }[];
+      items: ({ sku: string; category: string; tags: string[] } & Record<
+        string,
+        unknown
+      >)[];
     }
   ).items;
 
@@ -100,7 +104,7 @@ describe('FakeLlmProvider', () => {
 
   // The default, and production's only setting: a directive in a name any
   // account writes must not let that account fail the model for everyone.
-  it.each(['busy', 'down', 'slow', 'malformed', 'off-taxonomy'])(
+  it.each(['busy', 'down', 'slow', 'malformed', 'off-taxonomy', 'overlong'])(
     'answers a name holding [llm:%s] like any other unless told to obey it',
     async (directive) => {
       const started = Date.now();
@@ -109,12 +113,57 @@ describe('FakeLlmProvider', () => {
       });
 
       expect(itemsOf(text)).toEqual([
-        { sku: 'X-1', category: expect.any(String), tags: ['lamp'] },
+        expect.objectContaining({
+          sku: 'X-1',
+          category: expect.any(String),
+          tags: ['lamp'],
+          seoTitle: expect.stringMatching(/^lamp \| /),
+        }),
       ]);
       expect(CATEGORIES).toContain(itemsOf(text)[0]!.category);
       expect(Date.now() - started).toBeLessThan(SLOW_REPLY_MS);
     },
   );
+
+  it('reads attributes only from words its name holds, and describes only a product without a description', async () => {
+    const { text } = await new FakeLlmProvider(OBEYING).enrich({
+      products: [
+        product('SHIRT-2', "Acme men's black cotton shirt XL"),
+        { ...product('SHIRT-3', 'Acme shirt'), description: 'Our own words.' },
+        product('MUG-2', 'Mug'),
+      ],
+    });
+    const [described, own, bare] = itemsOf(text);
+
+    expect(described).toMatchObject({
+      brand: 'acme',
+      color: 'black',
+      material: 'cotton',
+      size: 'XL',
+      gender: 'male',
+      ageGroup: null,
+      generatedDescription: expect.stringContaining('black cotton shirt'),
+    });
+    expect(own).toMatchObject({ generatedDescription: null });
+    expect(bare).toMatchObject({
+      brand: null,
+      color: null,
+      generatedDescription: null,
+      seoTitle: expect.stringMatching(/^mug \| /),
+    });
+  });
+
+  it('answers a product named [llm:overlong] with an SEO title one character too long, which the check refuses', async () => {
+    const request = {
+      products: [product('LONG-1', 'Lamp [llm:overlong]'), mug],
+    };
+    const reply = await new FakeLlmProvider(OBEYING).enrich(request);
+
+    const { answers, problems } = checkReply(reply, request.products);
+
+    expect([...answers.keys()]).toEqual(['MUG-1']);
+    expect(problems.get('LONG-1')).toMatch(/^seoTitle: /);
+  });
 
   it('refuses [llm:busy] as a 429 once, then answers it', async () => {
     const fake = new FakeLlmProvider(OBEYING);

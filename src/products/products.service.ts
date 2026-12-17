@@ -39,11 +39,36 @@ export type ProductImage =
   | ({ status: 'READY' } & Record<ImageSize, string>)
   | { status: 'FAILED'; error: string | null };
 
+/** What ai.enrich read from a product, as a client sees it (§6.3d). */
+export type EnrichmentView = Pick<Enrichment, 'category' | 'tags'> & {
+  attributes: Pick<
+    Enrichment,
+    'brand' | 'color' | 'material' | 'size' | 'gender' | 'ageGroup'
+  >;
+  seo: { title: string; description: string };
+  generatedDescription: string | null;
+};
+
 /** A product's enrichment as a client sees it. */
 export type ProductEnrichment =
   | { status: 'PENDING' }
-  | ({ status: 'READY' } & Enrichment)
+  | ({ status: 'READY' } & EnrichmentView)
   | { status: 'FAILED'; error: string | null };
+
+// What a failure leaves of an earlier answer, which was about older text.
+const NO_ENRICHMENT = {
+  category: null,
+  tags: [],
+  brand: null,
+  color: null,
+  material: null,
+  size: null,
+  gender: null,
+  ageGroup: null,
+  seoTitle: null,
+  seoDescription: null,
+  generatedDescription: null,
+} satisfies Prisma.ProductUpdateManyMutationInput;
 
 /** The text a product was enriched from, which its record is conditional on. */
 interface EnrichedFrom {
@@ -236,9 +261,10 @@ export class ProductsService {
   }
 
   /**
-   * Records a product's category and tags — only while it still has the name
-   * and description they were made from. An import that changed either
+   * Records what the model read from a product — only while it still has the
+   * name and description it was read from. An import that changed either
    * meanwhile wins: the answer is about text the product no longer has.
+   * Never writes `description`: a generated one has its own column (D36).
    *
    * @param client the transaction the job's tally is written in, so the
    * product and its count commit together.
@@ -247,14 +273,13 @@ export class ProductsService {
   recordEnrichmentReady(
     userId: string,
     product: EnrichedFrom,
-    { category, tags }: Enrichment,
+    enrichment: Enrichment,
     client: Prisma.TransactionClient = this.prisma,
   ) {
     return this.recordEnrichment(client, userId, product, {
       enrichmentStatus: 'READY',
       enrichmentError: null,
-      category,
-      tags,
+      ...enrichment,
     });
   }
 
@@ -263,7 +288,7 @@ export class ProductsService {
    * the same condition as `recordEnrichmentReady`, and never over a READY
    * answer made from the same text: of two jobs that raced on one product, the
    * one that got an answer wins. `error` is shown to the product's owner.
-   * Clears any earlier category and tags, which were made from older text.
+   * Clears everything an earlier answer wrote, which was about older text.
    *
    * @returns whether it was recorded.
    */
@@ -276,8 +301,7 @@ export class ProductsService {
     return this.recordEnrichment(client, userId, product, {
       enrichmentStatus: 'FAILED',
       enrichmentError: error,
-      category: null,
-      tags: [],
+      ...NO_ENRICHMENT,
     });
   }
 
@@ -348,6 +372,15 @@ export class ProductsService {
     enrichmentError,
     category,
     tags,
+    brand,
+    color,
+    material,
+    size,
+    gender,
+    ageGroup,
+    seoTitle,
+    seoDescription,
+    generatedDescription,
     ...product
   }: Product) {
     let image: ProductImage | null = null;
@@ -390,7 +423,16 @@ export class ProductsService {
     } else if (enrichmentNow === 'FAILED') {
       enrichment = { status: 'FAILED', error: enrichmentError };
     } else {
-      enrichment = { status: 'READY', category: category!, tags };
+      // READY for the text it has now means asked since PK, whose every
+      // answer has a category and the SEO pair.
+      enrichment = {
+        status: 'READY',
+        category: category!,
+        tags,
+        attributes: { brand, color, material, size, gender, ageGroup },
+        seo: { title: seoTitle!, description: seoDescription! },
+        generatedDescription,
+      };
     }
 
     return { ...product, image, enrichment };

@@ -149,7 +149,8 @@ export class ClaudeLlmProvider implements LlmProvider {
         system: ENRICHMENT_INSTRUCTIONS,
         messages: [{ role: 'user', content }],
         output_config: {
-          // Picking one of twelve categories needs little thought.
+          // Reading facts out of a short text, and writing a few sentences
+          // from them, needs little thought; K.9 measures whether more pays.
           effort: 'low',
           format: { type: 'json_schema', schema: REPLY_SCHEMA },
         },

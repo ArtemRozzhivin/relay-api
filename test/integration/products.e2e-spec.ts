@@ -16,6 +16,7 @@ import {
   putOnPlan,
 } from '../support/db.js';
 import { whileLastPlaceIsTaken } from '../support/account-lock.js';
+import { anEnrichment } from '../support/enrichment.js';
 
 // The upsert is the import's only write, and everything A14 relies on is in
 // what it does on a conflict — so each case is asserted against a real
@@ -367,10 +368,7 @@ describe('the product upsert', () => {
       const from = { id, name, description };
 
       expect(
-        await products.recordEnrichmentReady(userId, from, {
-          category: 'home',
-          tags: ['lamp'],
-        }),
+        await products.recordEnrichmentReady(userId, from, anEnrichment()),
       ).toBe(true);
       expect(
         await products.recordEnrichmentFailed(userId, from, 'malformed'),

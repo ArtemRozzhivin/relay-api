@@ -61,16 +61,19 @@ describe('the ai.enrich handler', () => {
   const newJob = async (userId: string) =>
     (await seedJob(prisma, { userId, type: 'ai.enrich', payload: {} })).id;
 
-  const store = async (...names: [sku: string, name: string][]) => {
+  const store = async (
+    ...names: [sku: string, name: string, description?: string][]
+  ) => {
     const userId = await createThrowawayUser(prisma, 'enrich');
 
     users.push(userId);
     jobs.set(userId, await newJob(userId));
     await prisma.product.createMany({
-      data: names.map(([sku, name]) => ({
+      data: names.map(([sku, name, description = null]) => ({
         userId,
         sku,
         name,
+        description,
         priceCents: 100,
         currency: 'EUR',
       })),
@@ -107,6 +110,33 @@ describe('the ai.enrich handler', () => {
           category: product.category,
           tags: product.tags,
           error: product.enrichmentError,
+        },
+      ]),
+    );
+
+  // PK's columns, as stored.
+  const written = async (userId: string) =>
+    Object.fromEntries(
+      (
+        await prisma.product.findMany({
+          where: { userId },
+          orderBy: { sku: 'asc' },
+        })
+      ).map((product) => [
+        product.sku,
+        {
+          description: product.description,
+          generatedDescription: product.generatedDescription,
+          others: [
+            product.brand,
+            product.color,
+            product.material,
+            product.size,
+            product.gender,
+            product.ageGroup,
+            product.seoTitle,
+            product.seoDescription,
+          ],
         },
       ]),
     );
@@ -158,16 +188,77 @@ describe('the ai.enrich handler', () => {
     });
     expect(enrich).toHaveBeenCalledOnce();
     expect(await view(userId)).toEqual({
-      MUG: {
+      MUG: expect.objectContaining({
         status: 'READY',
         category: expect.toBeOneOf(CATEGORIES),
         tags: ['stoneware', 'mug'],
-      },
-      SHIRT: {
+      }),
+      SHIRT: expect.objectContaining({
         status: 'READY',
         category: expect.toBeOneOf(CATEGORIES),
         tags: ['blue', 'cotton', 'shirt'],
+      }),
+    });
+  });
+
+  it('records every field, and a description only for a product without one, leaving its own alone', async () => {
+    const userId = await store(
+      ['SHIRT', "Acme men's black cotton shirt XL"],
+      ['OWN', 'Acme oak desk', 'Made in our workshop.'],
+    );
+
+    await run(userId, ['SHIRT', 'OWN']);
+
+    expect(await view(userId)).toEqual({
+      SHIRT: {
+        status: 'READY',
+        category: expect.toBeOneOf(CATEGORIES),
+        tags: expect.any(Array),
+        attributes: {
+          brand: 'acme',
+          color: 'black',
+          material: 'cotton',
+          size: 'XL',
+          gender: 'male',
+          ageGroup: null,
+        },
+        seo: {
+          title: expect.stringMatching(/^acme men's black cotton shirt xl \| /),
+          description: expect.stringMatching(/^Buy acme men's/),
+        },
+        generatedDescription: expect.stringContaining('black cotton shirt'),
       },
+      OWN: expect.objectContaining({
+        status: 'READY',
+        attributes: expect.objectContaining({ material: 'oak' }),
+        generatedDescription: null,
+      }),
+    });
+    expect(await written(userId)).toMatchObject({
+      SHIRT: { description: null },
+      OWN: { description: 'Made in our workshop.' },
+    });
+  });
+
+  it('drops the generated description once the product has a description of its own', async () => {
+    const userId = await store(['SHIRT', 'Acme black shirt']);
+
+    await run(userId, ['SHIRT']);
+    expect((await written(userId)).SHIRT.generatedDescription).not.toBeNull();
+
+    // What a re-import that now gives it a description writes.
+    await prisma.product.updateMany({
+      where: { userId },
+      data: { description: 'Our own words.' },
+    });
+    expect((await view(userId)).SHIRT).toEqual({ status: 'PENDING' });
+
+    await run(userId, ['SHIRT']);
+
+    expect((await stored(userId)).SHIRT).toMatchObject({ status: 'READY' });
+    expect((await written(userId)).SHIRT).toMatchObject({
+      description: 'Our own words.',
+      generatedDescription: null,
     });
   });
 
@@ -462,13 +553,13 @@ describe('the ai.enrich handler', () => {
     expect(usages).toEqual([]);
   });
 
-  it('clears an earlier category when a later run fails', async () => {
-    const userId = await store(['LAMP', 'Lamp']);
+  it('clears everything an earlier answer wrote when a later run fails', async () => {
+    const userId = await store(['LAMP', 'Acme black lamp']);
 
     await run(userId, ['LAMP']);
     await prisma.product.updateMany({
       where: { userId },
-      data: { name: 'Lamp [llm:malformed]' },
+      data: { name: 'Acme black lamp [llm:malformed]' },
     });
     await run(userId, ['LAMP']);
 
@@ -476,6 +567,10 @@ describe('the ai.enrich handler', () => {
       status: 'FAILED',
       category: null,
       tags: [],
+    });
+    expect((await written(userId)).LAMP).toMatchObject({
+      generatedDescription: null,
+      others: Array(8).fill(null),
     });
   });
 
