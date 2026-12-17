@@ -1202,8 +1202,8 @@ photo, K.8 the order of a pipeline's jobs. K.9 is measured afterwards, by hand.
 ### Tasks
 
 - [ ] **K.1 · The columns** — a migration: enums `Gender` and `AgeGroup`, the nine nullable
-  columns on `Product`, each set only when `enrichmentStatus = 'READY'`, by a CHECK, as `category`
-  is. TECH_SPEC §4.7, and **D36**: columns, not one JSON column, since two of them are enums the
+  columns on `Product`, each set only when `enrichmentStatus = 'READY'`, by a CHECK, as `tags`
+  are. TECH_SPEC §4.7, and **D36**: columns, not one JSON column, since two of them are enums the
   database should hold to, and a later filter by brand or color is then a plain query.
   Integration tests: each CHECK and each enum refuses.
 - [ ] **K.2 · The question and the check** — the instructions rewritten with the fields, their

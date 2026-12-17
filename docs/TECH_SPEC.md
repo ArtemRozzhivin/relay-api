@@ -302,7 +302,16 @@ code it gives each item it sells), never by our `id`, so the SKU is the key an i
 | `enrichmentError` | `text?` | Why the model's answer could not be used. **DB** `CHECK`: only when `FAILED` |
 | `category` | `ProductCategory?` | A Postgres enum of the 12 categories, so no value outside them can be stored. **DB** `CHECK`: set exactly when `READY` |
 | `tags` | `text[]` | Up to 5, empty unless `READY` (**DB** `CHECK`s); each at most 30 characters, which the handler checks |
+| `brand` · `color` · `material` · `size` | `text?` | Read from the product's text and photo (PK); `null` where neither shows one. At most 50, 40, 60 and 30 characters, which the handler checks |
+| `gender` | `Gender?` | `male`, `female` or `unisex`: Google Shopping's values. A Postgres enum |
+| `ageGroup` | `AgeGroup?` | `adult`, `kids`, `toddler`, `infant` or `newborn`: Google Shopping's values. A Postgres enum |
+| `seoTitle` · `seoDescription` | `text?` | For a search result, at most 60 and 160 characters. Every product enriched since PK has both |
+| `generatedDescription` | `text?` | Written only for a product without a `description`, which it never replaces (D36) |
 | `createdAt` / `updatedAt` | `timestamptz(6)` | |
+
+**DB** `CHECK`: PK's nine columns are all `NULL` unless `READY`. Not set exactly when `READY`, as
+the category is: a product enriched before they existed is `READY` without them until it is asked
+again.
 
 **DB** `UNIQUE (userId, sku)` — per store, because two stores' `A-1` are unrelated. This is what
 makes a replayed batch harmless (A14): the import writes each batch with **one**
@@ -3045,6 +3054,7 @@ to settle it.
 | D14 | ~~Cursor pagination~~ | A list endpoint where offset pagination measurably hurts | **DECIDED 2026-11-09** — keyset cursors on `/jobs` and `/products`, measured below; `/jobs/dead-letters` since 2026-11-18 |
 | D15 | ~~Job types beyond `MOCK` / `CHARGE`~~ | A real use case | **DECIDED 2026-10-26** — the real-job proposal is that use case: `import.csv`, `image.process`, then PD–PE (below) |
 | D16 | ~~Do replays bypass the rate limiter?~~ | A client retrying with the same key gets `429` for a job already accepted | **DECIDED 2026-11-13** — no: a replay counts like any request, and its retry after `Retry-After` is answered with the accepted job. Below |
+| D36 | ~~Where the enrichment's new fields live~~ | PK adds nine | **DECIDED 2026-12-17** — nine columns on `Product`, two of them Postgres enums, not one JSON column: the database holds `gender` and `ageGroup` to their values as it holds `category`, and a later filter by brand or color is a plain query. The generated description has a column of its own and never goes in `description`: the seller's text stays theirs, `description` is in the enrichment hash, so writing it would make the product read as changed, and a re-import of the same file would erase it. §4.7, §6.3d |
 | D35 | ~~Managed Postgres, or on the server~~ | Phase 11 buys the host | **DECIDED 2026-12-04** — on the server, beside the API. Neon's free hours run out by day 17 because the outbox relay reads the database every second; the other managed options are paid or keep no backup we can restore. Backups and the restore become ours (11.7). §15.4 |
 | D34 | Refuse new work while the backlog is deep? | A backlog that could approach what Redis holds — about 1 KB a waiting job, so a few hundred thousand in 512 MB — or callers for whom a long wait is worse than a refusal | **DEFERRED 2026-12-01** — measured in 10.5b: past the ceiling the excess waits in the queue or slows the submit; nothing is lost and no submit fails. §15.3 |
 | D33 | ~~A real language model, and what limits its spend~~ | The demo (PH) would show the fake | **DECIDED 2026-11-26** — Claude, opt-in, built before M10 (PJ). What a public deployment may spend: **decided 2026-12-09**, nothing. It stays on the fake until PI limits each account's spend. Below |

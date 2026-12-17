@@ -424,6 +424,36 @@ describe('the product upsert', () => {
     ).rejects.toThrow(constraint);
   });
 
+  // Each of PK's fields alone: one CHECK counts them all.
+  it.each<Prisma.ProductUpdateManyMutationInput>([
+    { brand: 'Nike' },
+    { color: 'black' },
+    { material: 'cotton' },
+    { size: '42' },
+    { gender: 'male' },
+    { ageGroup: 'adult' },
+    { seoTitle: 'A title' },
+    { seoDescription: 'A meta description' },
+    { generatedDescription: 'A description' },
+  ])('refuses %o on a product with no conclusion', async (data) => {
+    const userId = await store();
+    await products.upsertBatch(userId, [row('A-1')]);
+
+    await expect(
+      prisma.product.updateMany({ where: { userId }, data }),
+    ).rejects.toThrow('Product_enrichment_fields_when_ready');
+  });
+
+  it('refuses an age group outside the enum', async () => {
+    const userId = await store();
+    await products.upsertBatch(userId, [row('A-1')]);
+
+    await expect(
+      prisma.$executeRaw`
+        UPDATE "Product" SET "ageGroup" = 'teen' WHERE "userId" = ${userId}::uuid`,
+    ).rejects.toThrow('invalid input value for enum "AgeGroup"');
+  });
+
   // Past the client's types, as a hand-written statement could go.
   it('refuses a status that is no conclusion', async () => {
     const userId = await store();
