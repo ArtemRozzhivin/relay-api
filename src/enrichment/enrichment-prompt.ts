@@ -41,6 +41,21 @@ const text = { type: 'string' };
 // request; these are 7.
 const nullable = (schema: object) => ({ anyOf: [schema, { type: 'null' }] });
 
+const itemProperties = {
+  sku: text,
+  category: { type: 'string', enum: CATEGORIES },
+  tags: { type: 'array', items: text },
+  brand: nullable(text),
+  color: nullable(text),
+  material: nullable(text),
+  size: nullable(text),
+  gender: nullable({ type: 'string', enum: GENDERS }),
+  ageGroup: nullable({ type: 'string', enum: AGE_GROUPS }),
+  seoTitle: text,
+  seoDescription: text,
+  generatedDescription: nullable(text),
+};
+
 /**
  * The shape a reply must have, which the API holds the model to. The limits
  * it cannot express — how many tags, how long a text — are in the
@@ -55,34 +70,8 @@ export const REPLY_SCHEMA = {
       type: 'array',
       items: {
         type: 'object',
-        properties: {
-          sku: text,
-          category: { type: 'string', enum: CATEGORIES },
-          tags: { type: 'array', items: text },
-          brand: nullable(text),
-          color: nullable(text),
-          material: nullable(text),
-          size: nullable(text),
-          gender: nullable({ type: 'string', enum: GENDERS }),
-          ageGroup: nullable({ type: 'string', enum: AGE_GROUPS }),
-          seoTitle: text,
-          seoDescription: text,
-          generatedDescription: nullable(text),
-        },
-        required: [
-          'sku',
-          'category',
-          'tags',
-          'brand',
-          'color',
-          'material',
-          'size',
-          'gender',
-          'ageGroup',
-          'seoTitle',
-          'seoDescription',
-          'generatedDescription',
-        ],
+        properties: itemProperties,
+        required: Object.keys(itemProperties),
         additionalProperties: false,
       },
     },

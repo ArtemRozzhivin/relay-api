@@ -5,6 +5,7 @@ import {
   ProductCategory,
 } from '../generated/prisma/enums.js';
 import { count, instant, page } from '../docs/openapi-schemas.js';
+import { FIELD_MAX_LENGTH } from '../enrichment/enrichment-reply.js';
 
 const image = z
   .discriminatedUnion('status', [
@@ -46,8 +47,12 @@ const enrichment = z.discriminatedUnion('status', [
         ),
       seo: z
         .object({
-          title: z.string().describe('At most 60 characters'),
-          description: z.string().describe('At most 160 characters'),
+          title: z
+            .string()
+            .describe(`At most ${FIELD_MAX_LENGTH.seoTitle} characters`),
+          description: z
+            .string()
+            .describe(`At most ${FIELD_MAX_LENGTH.seoDescription} characters`),
         })
         .strict()
         .describe('A title and description for a search result'),
@@ -55,7 +60,7 @@ const enrichment = z.discriminatedUnion('status', [
         .string()
         .nullable()
         .describe(
-          "Written only for a product without a `description` of its own, which it never replaces; `null` when the product's name and photo say too little",
+          `Written only for a product without a \`description\` of its own, which it never replaces; at most ${FIELD_MAX_LENGTH.generatedDescription} characters; \`null\` when the product's name and photo say too little`,
         ),
     })
     .strict(),

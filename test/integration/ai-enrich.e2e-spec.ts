@@ -33,6 +33,7 @@ import {
   type LlmRequest,
 } from '../../src/enrichment/llm-provider.js';
 import { CATEGORIES } from '../../src/enrichment/taxonomy.js';
+import { REPLY_FIELDS } from '../../src/enrichment/enrichment-reply.js';
 import { AiEnrichJobHandler } from '../../src/jobs/handlers/ai-enrich/ai-enrich.handler.js';
 import { JobRateLimitedError } from '../../src/jobs/engine/job-handler.js';
 import { recordingContext } from '../../src/jobs/engine/job-context.fixture.js';
@@ -126,6 +127,13 @@ describe('the ai.enrich handler', () => {
     );
 
   // PK's columns, as stored.
+  const SHOWN_APART: readonly string[] = [
+    'sku',
+    'category',
+    'tags',
+    'generatedDescription',
+  ];
+
   const written = async (userId: string) =>
     Object.fromEntries(
       (
@@ -138,16 +146,10 @@ describe('the ai.enrich handler', () => {
         {
           description: product.description,
           generatedDescription: product.generatedDescription,
-          others: [
-            product.brand,
-            product.color,
-            product.material,
-            product.size,
-            product.gender,
-            product.ageGroup,
-            product.seoTitle,
-            product.seoDescription,
-          ],
+          // Every other field of an answer, however many there come to be.
+          others: REPLY_FIELDS.filter(
+            (field) => !SHOWN_APART.includes(field),
+          ).map((field) => product[field as keyof typeof product]),
         },
       ]),
     );
