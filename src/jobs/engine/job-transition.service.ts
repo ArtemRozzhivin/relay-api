@@ -14,7 +14,11 @@ import {
 import type { AttemptFailedError, DeadLetterError } from './job-error-codes.js';
 import type { ModelUsage, PipelineBatch } from './job-context.js';
 import { outboxEntry } from '../delivery/job-queue.js';
-import { pipelineKey } from './pipeline-keys.js';
+import {
+  handedOnKey,
+  pipelineKey,
+  type PipelineStage,
+} from './pipeline-keys.js';
 import { UNFINISHED_STATUSES } from './job-statuses.js';
 import { chunked } from '../../common/collections/chunked.js';
 import { addToDaySpend } from '../../billing/ai-allowance.service.js';
@@ -68,6 +72,7 @@ interface FanningOut {
   correlationId: string;
   pipelineId: string | null;
   pendingInPipeline: boolean;
+  idempotencyKey: string | null;
 }
 
 interface MoveOptions {
@@ -576,8 +581,12 @@ export class JobTransitionService {
    * pipeline whose last place has just been given up.
    *
    * Refused once the job's owner has asked it to stop: until this commits the
-   * import has written nothing a cancel would leave behind, and a cancel that
+   * job has written nothing a cancel would leave behind, and a cancel that
    * arrives after it waits for the lock, and finds the batches written.
+   *
+   * The import numbers its batches under the pipeline, and stamps
+   * `fannedOutAt`; an image batch handing its products on numbers them under
+   * its own key (K.8). A job that has fanned out once writes nothing more.
    *
    * @returns how many batches were written, and whether the job held its place
    * at all; `null` when this attempt no longer owns the job or has been asked
@@ -587,7 +596,8 @@ export class JobTransitionService {
     return this.prisma.$transaction(
       async (tx) => {
         const [job] = await tx.$queryRaw<FanningOut[]>`
-          SELECT "userId", "correlationId", "pipelineId", "pendingInPipeline"
+          SELECT "userId", "correlationId", "pipelineId", "pendingInPipeline",
+            "idempotencyKey"
           FROM "Job"
           WHERE "id" = ${jobId}::uuid AND "status" = 'RUNNING' AND "lease" = ${lease}
             AND NOT "cancelRequested"
@@ -597,10 +607,41 @@ export class JobTransitionService {
           return null;
         }
 
-        const { userId, correlationId, pipelineId, pendingInPipeline } = job;
+        const {
+          userId,
+          correlationId,
+          pipelineId,
+          pendingInPipeline,
+          idempotencyKey,
+        } = job;
 
         if (!pendingInPipeline || pipelineId === null) {
           return { holding: false, written: 0 };
+        }
+
+        // Every job of a pipeline has a key the server minted: one without is
+        // broken data, and a batch it wrote could not be keyed at all.
+        if (idempotencyKey === null) {
+          throw new Error(`Job ${jobId} of a pipeline has no key`);
+        }
+
+        const fromImport = idempotencyKey === pipelineKey(pipelineId, 'import');
+
+        // The import's batches are numbered under the pipeline, any other
+        // job's under its own key (K.8).
+        const keyOf = (stage: PipelineStage, n: number) =>
+          fromImport
+            ? pipelineKey(pipelineId, stage, n)
+            : handedOnKey(idempotencyKey, stage, n);
+
+        // A job fans out once. A retry after its fan-out committed would plan
+        // from the products as they are by then, and could name ones a batch
+        // it already wrote is asking about — an import's image batch may have
+        // handed them on meanwhile — and the model would be paid twice.
+        if (
+          await this.hasFannedOut(tx, userId, pipelineId, fromImport, keyOf)
+        ) {
+          return { holding: true, written: 0 };
         }
 
         const numbered = new Map<string, number>();
@@ -614,7 +655,7 @@ export class JobTransitionService {
             correlationId,
             pipelineId,
             pendingInPipeline: true,
-            idempotencyKey: pipelineKey(pipelineId, stage, n),
+            idempotencyKey: keyOf(stage, n),
             type,
             payload,
           };
@@ -649,15 +690,46 @@ export class JobTransitionService {
 
         // Even when nothing needed a batch: every one the import plans exists.
         // Stamped once, by the fan-out that wrote them; a retry's finds it set.
-        await tx.pipeline.updateMany({
-          where: { id: pipelineId, fannedOutAt: null },
-          data: { fannedOutAt: new Date() },
-        });
+        if (fromImport) {
+          await tx.pipeline.updateMany({
+            where: { id: pipelineId, fannedOutAt: null },
+            data: { fannedOutAt: new Date() },
+          });
+        }
 
         return { holding: true, written };
       },
       { timeout: FAN_OUT_TIMEOUT_MS },
     );
+  }
+
+  // The import by the stamp its fan-out leaves, even one that needed no batch;
+  // any other job by the first batch of a stage it hands on.
+  private async hasFannedOut(
+    tx: Prisma.TransactionClient,
+    userId: string,
+    pipelineId: string,
+    fromImport: boolean,
+    keyOf: (stage: PipelineStage, n: number) => string,
+  ) {
+    if (fromImport) {
+      const { fannedOutAt } = await tx.pipeline.findUniqueOrThrow({
+        where: { id: pipelineId },
+        select: { fannedOutAt: true },
+      });
+
+      return fannedOutAt !== null;
+    }
+
+    const written = await tx.job.findFirst({
+      where: {
+        userId,
+        idempotencyKey: { in: [keyOf('enrich', 0), keyOf('images', 0)] },
+      },
+      select: { id: true },
+    });
+
+    return written !== null;
   }
 
   /**

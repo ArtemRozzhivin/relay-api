@@ -25,8 +25,9 @@ those claims has a test that kills real processes to prove it.
   search results, and a description where it has none — all from the product's own text and photo,
   never guessed — and every answer is checked before anything is written. The model is Claude when you give
   the worker a key, and otherwise a deterministic fake that needs no key and costs nothing.
-- **Pipelines.** `POST /pipelines` imports a catalog, fans out into enrichment and image batches,
-  and sums up what they did once the last one finishes.
+- **Pipelines.** `POST /pipelines` imports a catalog, fans out into enrichment and image batches —
+  a product with an image is enriched once its photo is made, so the model sees it — and sums up
+  what they did once the last one finishes.
 - **Limits per account.** Caps on unfinished jobs, one running pipeline, a store's products (500
   on Free, 5 000 on Pro) and 20 uploads a day, so one account cannot fill the queues or the bucket
   for the others; and no photos sent to the model for the rest of a day once it has refused five
@@ -106,7 +107,7 @@ nothing.
 | A provider's rate limit slows only the jobs that call it  | AI jobs limited to 1 a second; other jobs run at once (A29)       |
 | A busy AI provider slows the queue and fails no job       | A 429 on a one-attempt job: the queue waits, the job runs (A20)   |
 | Enriching an unchanged product again costs nothing        | A second run on the same text asks the model nothing (A21)        |
-| A pipeline writes each of its batches once                | The import fails after writing them; the retry writes none (A23)  |
+| A pipeline writes each of its batches once                | Two fan-outs fail after writing; their retries write none (A23)   |
 | A pipeline's summary job survives a crash                 | API down and worker killed around the last batch (A24)            |
 | A failed batch does not fail its pipeline                 | One batch dead-letters; the pipeline ends with errors (A22)       |
 | A revoked API key stops working on the next request       | Revoke, then use it at once, same process (A25)                   |
@@ -128,7 +129,7 @@ The full list, with the SQL each test checks, is §14 of the
 | A release | About 4 minutes from a green CI to live: the images built in 3, the server switched in 55 s |
 | A restore | The server's nightly dump, 32 KB, into an empty database in 3 s, every table equal by count and checksum |
 | AI cost | $0.013 a batch of 20 products on Claude Sonnet before PK's fields and photos, which add at least $0.02 a batch; measured again in K.9 |
-| Tests | 1067: 466 unit, 551 integration and 50 assertions. 94% of lines and 88% of branches covered by the unit and integration tiers together |
+| Tests | 1074: 467 unit, 557 integration and 50 assertions. 94% of lines and 88% of branches covered by the unit and integration tiers together |
 
 The load figures come from k6 against _the box_: the API, two workers and Redis on two pinned
 cores and 4 GB, in Docker on a laptop ([§15.3](docs/TECH_SPEC.md#153-phase-10--written-2026-11-26)).

@@ -147,9 +147,10 @@ export interface JobContext {
    * Writes `batches` as jobs of this job's pipeline, with their outbox rows,
    * and raises the pipeline's count of unfinished jobs by as many, in one
    * transaction (§6.3e). Each batch's key is its stage and its place among
-   * that stage's batches — `pipeline:<id>:enrich:0` — so a call that runs
-   * again, on a retry, writes only what is not there yet: the unique key
-   * refuses the rest (A23).
+   * that stage's batches — `pipeline:<id>:enrich:0` from the import, and
+   * under its own key from any other job, `pipeline:<id>:images:0:enrich:0`
+   * (K.8) — so a call that runs again, on a retry, writes only what is not
+   * there yet: the unique key refuses the rest (A23).
    *
    * Writes nothing when the job no longer holds its place in the pipeline: a
    * re-drive after the pipeline counted it, whose batches would arrive after

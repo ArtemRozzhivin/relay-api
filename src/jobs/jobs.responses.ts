@@ -81,7 +81,7 @@ export const pipelineView = z
     jobs: z
       .record(z.string(), z.partialRecord(z.enum(JobStatus), count))
       .describe(
-        "How many of the pipeline's jobs of each type are in each status",
+        "How many of the pipeline's jobs of each type are in each status. `ai.enrich` keeps growing while image batches run: each hands its products on to be enriched once their photos are made",
       ),
     summary: z
       .object({

@@ -1248,7 +1248,7 @@ photo, K.8 the order of a pipeline's jobs. K.9 is measured afterwards, by hand.
   _Done 2026-12-17. An answer made without the photo — its file gone, or declined — is recorded
   as made from the photo the product had: asking again would meet the same file or refusal._
   ```
-- [ ] **K.8 · Photos first in a pipeline** — the import's fan-out sends a product whose image is
+- [x] **K.8 · Photos first in a pipeline** — the import's fan-out sends a product whose image is
   not yet `READY` to an `image.process` batch only; that batch, as it ends, writes the
   `ai.enrich` batches for its products — each image it made or failed — raising `pendingChildren`
   while it still holds its own 1, as the import does (D24), under keys
@@ -1256,6 +1256,10 @@ photo, K.8 the order of a pipeline's jobs. K.9 is measured afterwards, by hand.
   an image, or whose image is already `READY`, is batched for `ai.enrich` by the import, as now.
   A dead-lettered image batch hands nothing on; re-driving it does. A23 and A24 gain the image
   batch's fan-out: written once, and the pipeline not lost.
+  _Done 2026-12-17, with one correction: re-driving a dead-lettered image batch hands nothing on
+  either. Re-driven, it no longer holds a place in the pipeline, which may have finished, and the
+  fan-out writes nothing for such a job. Its products are enriched when next imported or named
+  (D37)._
 - [ ] **K.9 · Measured** — later, by hand, billed to the owner's key. `npm run test:live` asks
   about products whose answers are known: a named brand, a `men's` product, `Mug` alone (no
   description, no attributes), and one with a photo whose color the name does not give. The same sample run on Sonnet 5.5 and Haiku 5.5 and compared.
@@ -1271,11 +1275,11 @@ photo, K.8 the order of a pipeline's jobs. K.9 is measured afterwards, by hand.
 
 ### Done when
 
-- [ ] An imported catalog comes back with attributes and an SEO title and meta for each product,
+- [x] An imported catalog comes back with attributes and an SEO title and meta for each product,
   and a description only for those that had none
-- [ ] Enrichment never changes the owner's own text
-- [ ] An answer outside a limit is refused and asked again, never stored (A19)
-- [ ] In a pipeline, a product with a photo is enriched after its photo is made, and from it
+- [x] Enrichment never changes the owner's own text
+- [x] An answer outside a limit is refused and asked again, never stored (A19)
+- [x] In a pipeline, a product with a photo is enriched after its photo is made, and from it
 - [ ] A product whose text and photo say too little gets no description and no attributes rather
   than invented ones — on the real model, in K.9
 

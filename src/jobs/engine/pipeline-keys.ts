@@ -28,3 +28,17 @@ export const pipelineKey = (
     stage,
     ...(batch === undefined ? [] : [batch]),
   ].join(':');
+
+/**
+ * The key of a batch that one of a pipeline's batches writes (PK, K.8): the
+ * key of the batch that wrote it, then the stage and place of its own, so the
+ * batches of two image batches never take each other's keys.
+ *
+ * @example handedOnKey('pipeline:<id>:images:2', 'enrich', 0)
+ * // 'pipeline:<id>:images:2:enrich:0'
+ */
+export const handedOnKey = (
+  parentKey: string,
+  stage: PipelineStage,
+  batch: number,
+) => [parentKey, stage, batch].join(':');
