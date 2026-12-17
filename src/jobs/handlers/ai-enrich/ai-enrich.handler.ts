@@ -10,15 +10,25 @@ import {
   LlmUnavailableError,
   estimateCostUsd,
   type EnrichmentInput,
+  type EnrichmentPhoto,
   type LlmProvider,
   type LlmReply,
 } from '../../../enrichment/llm-provider.js';
+import {
+  PHOTO_MEDIA_TYPE,
+  PHOTO_SIZE,
+} from '../../../enrichment/enrichment-photo.js';
+import { StorageService } from '../../../storage/storage.service.js';
+import { productImageKey } from '../../../storage/object-keys.js';
 import {
   checkReply,
   type CheckedReply,
   type Enrichment,
 } from '../../../enrichment/enrichment-reply.js';
-import { isEnrichedForCurrentText } from '../../../products/product-state.js';
+import {
+  enrichmentPhoto,
+  isEnrichedForCurrentText,
+} from '../../../products/product-state.js';
 import { ProductTally } from '../product-tally.js';
 import {
   AiAllowanceService,
@@ -28,6 +38,16 @@ import { PLAN_NAMES } from '../../../billing/plans.js';
 import { RetryableJobError } from '../../../common/errors/app-error.js';
 
 type Target = Awaited<ReturnType<ProductsService['forEnrichment']>>[number];
+
+// What an answer is recorded as made from: the photo the product has ready,
+// even when the model was not shown it — its file gone, or the photo declined.
+// Asking again would meet the same file, or the same refusal.
+const sourceOf = ({ id, name, description, ...image }: Target) => ({
+  id,
+  name,
+  description,
+  photo: enrichmentPhoto(image),
+});
 
 const correctionFor = (problems: Map<string, string>) =>
   [...problems].map(([sku, problem]) => `${sku}: ${problem}`).join('\n');
@@ -54,6 +74,7 @@ export class AiEnrichJobHandler extends JobHandler<PayloadOf<'ai.enrich'>> {
     @Inject(LLM_PROVIDER) private readonly llm: LlmProvider,
     private readonly products: ProductsService,
     private readonly allowance: AiAllowanceService,
+    private readonly storage: StorageService,
   ) {
     super();
   }
@@ -88,7 +109,7 @@ export class AiEnrichJobHandler extends JobHandler<PayloadOf<'ai.enrich'>> {
         await tally.conclude(context, product.id, 'enriched', (tx) =>
           this.products.recordEnrichmentReady(
             context.userId,
-            product,
+            sourceOf(product),
             outcome.answer,
             tx,
           ),
@@ -97,7 +118,7 @@ export class AiEnrichJobHandler extends JobHandler<PayloadOf<'ai.enrich'>> {
         await tally.conclude(context, product.id, 'failed', (tx) =>
           this.products.recordEnrichmentFailed(
             context.userId,
-            product,
+            sourceOf(product),
             outcome.problem,
             tx,
           ),
@@ -162,10 +183,13 @@ export class AiEnrichJobHandler extends JobHandler<PayloadOf<'ai.enrich'>> {
         await record(product, { problem: BUDGET_SPENT });
       }
     } else {
+      // Without photos after a refusal: one photo a model declines would
+      // otherwise fail every product of the batch a second time.
       const second = await this.ask(
         context,
         again,
         correctionFor(first.problems),
+        { photos: !first.declined },
       );
 
       for (const product of again) {
@@ -221,21 +245,27 @@ export class AiEnrichJobHandler extends JobHandler<PayloadOf<'ai.enrich'>> {
     context: JobContext,
     products: Target[],
     correction?: string,
-  ): Promise<CheckedReply> {
+    { photos = true }: { photos?: boolean } = {},
+  ): Promise<CheckedReply & { declined: boolean }> {
     if (products.length === 0) {
-      return { answers: new Map(), problems: new Map() };
+      return { answers: new Map(), problems: new Map(), declined: false };
     }
 
     context.log(
       correction === undefined
         ? `asking the model about ${products.length} product(s)`
-        : `asking the model again about ${products.length} product(s), saying what was wrong`,
+        : `asking the model again about ${products.length} product(s), saying what was wrong${photos ? '' : ', without photos'}`,
     );
 
     // Only what the model needs: an id or an owner in the request would be
     // sent to the provider for nothing.
-    const sent: EnrichmentInput[] = products.map(
-      ({ sku, name, description }) => ({ sku, name, description }),
+    const sent: EnrichmentInput[] = await Promise.all(
+      products.map(async (product) => {
+        const { sku, name, description } = product;
+        const photo = photos ? await this.photoOf(context, product) : undefined;
+
+        return { sku, name, description, ...(photo && { photo }) };
+      }),
     );
 
     let reply: LlmReply;
@@ -283,6 +313,39 @@ export class AiEnrichJobHandler extends JobHandler<PayloadOf<'ai.enrich'>> {
       estimatedCostUsd: estimateCostUsd(this.llm.price, reply),
     });
 
-    return checkReply(reply, products);
+    return {
+      ...checkReply(reply, products),
+      declined: reply.declined !== undefined,
+    };
+  }
+
+  /**
+   * The stored size of the product's image, when its sizes are made for the
+   * URL it has now; `undefined` when it has none, or the file is gone.
+   */
+  private async photoOf(
+    context: JobContext,
+    product: Target,
+  ): Promise<EnrichmentPhoto | undefined> {
+    const url = enrichmentPhoto(product);
+
+    if (url === null) {
+      return undefined;
+    }
+
+    const opened = await this.storage.openStream(
+      productImageKey(context.userId, product.id, url, PHOTO_SIZE),
+    );
+
+    // Deleted since its sizes were made: the product is asked from its text.
+    if (typeof opened === 'string') {
+      context.log(`no photo of ${product.sku} to show: its file is ${opened}`);
+
+      return undefined;
+    }
+
+    const bytes = Buffer.concat(await opened.body.toArray());
+
+    return { mediaType: PHOTO_MEDIA_TYPE, data: bytes.toString('base64') };
   }
 }

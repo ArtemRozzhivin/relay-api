@@ -1,10 +1,22 @@
 export const LLM_PROVIDER = Symbol('LLM_PROVIDER');
 
+/** A product's photo as a model is shown it: its stored `medium` size. */
+export interface EnrichmentPhoto {
+  mediaType: 'image/webp';
+  /** The file, base64-encoded. */
+  data: string;
+}
+
 /** What a product is enriched from. */
 export interface EnrichmentInput {
   sku: string;
   name: string;
   description: string | null;
+  /**
+   * Absent when the product has no image ready, when its file could not be
+   * read, or on a corrective request after a refusal (§6.3d).
+   */
+  photo?: EnrichmentPhoto;
 }
 
 export interface LlmRequest {

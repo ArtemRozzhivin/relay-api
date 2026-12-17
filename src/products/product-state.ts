@@ -24,23 +24,37 @@ export const imageState = (product: {
     : 'PENDING';
 
 /**
- * What ai.enrich concluded from the product's current name and description
- * (§6.3d), or `PENDING`: never concluded, or concluded from text the product
- * has since replaced.
+ * The photo ai.enrich is shown of a product (PK): its image, once its sizes
+ * are made for the URL it has now, or `null`.
  */
-export const enrichmentState = (product: {
-  name: string;
-  description: string | null;
-  enrichmentStatus: Conclusion | null;
-  enrichmentInputHash: string | null;
-}): ProductState =>
-  product.enrichmentInputHash === hashEnrichmentInput(product)
+export const enrichmentPhoto = (product: Parameters<typeof imageState>[0]) =>
+  imageState(product) === 'READY' ? product.imageUrl : null;
+
+/**
+ * What ai.enrich concluded from the product's current name, description and
+ * photo (§6.3d), or `PENDING`: never concluded, or concluded from text or a
+ * photo the product has since replaced.
+ */
+export const enrichmentState = (
+  product: {
+    name: string;
+    description: string | null;
+    enrichmentStatus: Conclusion | null;
+    enrichmentInputHash: string | null;
+  } & Parameters<typeof imageState>[0],
+): ProductState =>
+  product.enrichmentInputHash ===
+  hashEnrichmentInput({
+    name: product.name,
+    description: product.description,
+    photo: enrichmentPhoto(product),
+  })
     ? concluded(product.enrichmentStatus)
     : 'PENDING';
 
 /**
- * Whether ai.enrich has an answer for the product's current name and
- * description. A `FAILED` one has not: asking again is how its owner gets
+ * Whether ai.enrich has an answer for the product's current name, description
+ * and photo. A `FAILED` one has not: asking again is how its owner gets
  * another answer.
  */
 export const isEnrichedForCurrentText = (

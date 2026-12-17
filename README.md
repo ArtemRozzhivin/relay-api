@@ -22,8 +22,8 @@ those claims has a test that kills real processes to prove it.
   service, and stores three WebP sizes in S3.
 - **AI enrichment.** A language model gives each product a category from a fixed list, some tags,
   its attributes (brand, color, material, size, gender, age group), a title and description for
-  search results, and a description where it has none — all from the product's own text, never
-  guessed — and every answer is checked before anything is written. The model is Claude when you give
+  search results, and a description where it has none — all from the product's own text and photo,
+  never guessed — and every answer is checked before anything is written. The model is Claude when you give
   the worker a key, and otherwise a deterministic fake that needs no key and costs nothing.
 - **Pipelines.** `POST /pipelines` imports a catalog, fans out into enrichment and image batches,
   and sums up what they did once the last one finishes.
@@ -127,7 +127,7 @@ The full list, with the SQL each test checks, is §14 of the
 | A release | About 4 minutes from a green CI to live: the images built in 3, the server switched in 55 s |
 | A restore | The server's nightly dump, 32 KB, into an empty database in 3 s, every table equal by count and checksum |
 | AI cost | $0.013 a batch of 20 products on Claude Sonnet, about $3.20 for a full store of 5 000 |
-| Tests | 1039: 447 unit, 542 integration and 50 assertions. 94% of lines and 88% of branches covered by the unit and integration tiers together |
+| Tests | 1052: 456 unit, 546 integration and 50 assertions. 94% of lines and 88% of branches covered by the unit and integration tiers together |
 
 The load figures come from k6 against _the box_: the API, two workers and Redis on two pinned
 cores and 4 GB, in Docker on a laptop ([§15.3](docs/TECH_SPEC.md#153-phase-10--written-2026-11-26)).

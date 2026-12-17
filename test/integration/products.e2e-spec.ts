@@ -365,7 +365,7 @@ describe('the product upsert', () => {
       const userId = await store();
       await products.upsertBatch(userId, [row('A-1')]);
       const { id, name, description } = (await catalog(userId))[0]!;
-      const from = { id, name, description };
+      const from = { id, name, description, photo: null };
 
       expect(
         await products.recordEnrichmentReady(userId, from, anEnrichment()),
@@ -386,7 +386,7 @@ describe('the product upsert', () => {
       expect(
         await products.recordEnrichmentFailed(
           userId,
-          { id, name, description },
+          { id, name, description, photo: null },
           'malformed',
         ),
       ).toBe(true);

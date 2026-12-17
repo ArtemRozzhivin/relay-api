@@ -298,7 +298,7 @@ code it gives each item it sells), never by our `id`, so the SKU is the key an i
 | `imageSourceUrl` | `text?` | The `imageUrl` that conclusion is about. Set exactly when `imageStatus` is (**DB** `CHECK`). Once an import replaces `imageUrl`, the two differ and the image reads as not processed yet — nothing has to clear the old conclusion |
 | `imageError` | `text?` | Why the image at `imageSourceUrl` could not be used. **DB** `CHECK`: only when `FAILED` — `IS NOT DISTINCT FROM`, so a reason on a product with no conclusion fails it |
 | `enrichmentStatus` | `Conclusion?` | `READY` or `FAILED`: what `ai.enrich` concluded from the input `enrichmentInputHash` names (§6.3d). A Postgres enum |
-| `enrichmentInputHash` | `text?` | SHA-256 of the name, description and instructions' version the conclusion was made from. Set exactly when `enrichmentStatus` is (**DB** `CHECK`). Once an import changes the text, the hash no longer matches and the product reads as not enriched yet — nothing has to clear the old conclusion |
+| `enrichmentInputHash` | `text?` | SHA-256 of the name, description, photo (the image URL whose sizes were made, or none) and instructions' version the conclusion was made from. Set exactly when `enrichmentStatus` is (**DB** `CHECK`). Once an import changes the text, the hash no longer matches and the product reads as not enriched yet — nothing has to clear the old conclusion |
 | `enrichmentError` | `text?` | Why the model's answer could not be used. **DB** `CHECK`: only when `FAILED` |
 | `category` | `ProductCategory?` | A Postgres enum of the 12 categories, so no value outside them can be stored. **DB** `CHECK`: set exactly when `READY` |
 | `tags` | `text[]` | Up to 5, empty unless `READY` (**DB** `CHECK`s); each at most 30 characters, which the handler checks |
@@ -802,8 +802,26 @@ The payload names up to 20 of the caller's skus. For each, a language model is a
 `category` from a fixed list, up to 5 `tags`, its attributes — `brand`, `color`, `material`,
 `size`, `gender` and `ageGroup` — a `seoTitle` and `seoDescription` for a search result, and, for a
 product with no `description` of its own, a `generatedDescription` of two to four sentences, all
-from the product's `name` and `description` (each field's limits in §4.7). One request carries the
-whole batch, so the instructions are paid for once, not once per product.
+from the product's `name`, `description` and photo (each field's limits in §4.7). One request
+carries the whole batch, so the instructions are paid for once, not once per product.
+
+**The photo** (PK, K.7) is the stored `medium` size of the product's image — at most 600 px a
+side, so at most 484 of Claude's 28-pixel squares, about $0.001 on Sonnet 5.5 — once
+`image.process` has made the sizes for the URL the product has now. The worker reads it from
+storage and sends it base64, after the list, under the product's sku; the list marks each product
+`"photo": true` or `false`. A photo gives what is visible — color, pattern, shape, visible parts,
+how many items a set holds — and never a material, a size or a brand; where it and the text
+disagree, the text is right. A product with no image ready is asked from its text, as is one whose
+file is gone, which the log says. The photo is part of the enrichment's input: its URL is in the
+hash, so a product enriched before its photo was made, or whose image changed since, reads as
+`PENDING` and is asked again when next named. An answer about a photo is written only while the
+product's image is still made for that URL. **A refusal sends the corrective request without
+photos:** a refusal answers no product of its batch, and one photo a model declines would otherwise
+fail all twenty twice. An answer made so, or without a file that is gone, is still recorded as made
+from the photo the product had: asking again would meet the same refusal or the same missing
+file. A timed-out request counts each photo at its 484 tokens in its worst case. An `ai.enrich`
+submitted on its own uses a photo that is ready and waits for none; in a pipeline, photos are made
+first (§6.3e).
 
 **Facts only from the text** (PK). What the text does not state is `null`, never guessed: no
 material, measurement, compatibility, certification or feature the text does not give, even about
@@ -886,6 +904,7 @@ answered like any other. The assertion harness turns it on for the workers it st
 | `[llm:malformed-once]` | answers like that until the corrective request, which it answers correctly |
 | `[llm:off-taxonomy]` | gives that product `gadgets`, a category outside the list |
 | `[llm:overlong]` | gives that product an SEO title of 61 characters, one past the limit |
+| `[llm:declines-photo]` | declines every request showing that product's photo, as a model may decline a picture, and answers one without it |
 | `[llm:busy]` | refuses the first request holding it with a 429 and a `Retry-After` of 1 s; per process |
 | `[llm:slow]` | answers every request holding it after 3 s, as a model under load does |
 | `[llm:down]` | fails every request holding it with a 503, as a provider that is down does: the attempt fails, and the batch is dead-lettered once its attempts are spent |
@@ -894,7 +913,8 @@ Otherwise it picks a category by a hash of the sku, and up to 3 tags from the wo
 Its attributes are words the name holds from short lists — a color, a material, a letter size,
 `men's`, `women's`, `unisex`, `kids` — and its brand the name's first word, when it has two or
 more; its SEO pair is built from the name and the category, and it describes only a product with
-no description whose name has two words or more.
+no description whose name has two words or more. A product shown with a photo gets the tag
+`pictured`, and the photo is counted at its 484 tokens.
 Its token counts are the characters sent and received, over four. Every test tier forces it,
 whatever `.env` names: no test pays for a request.
 
@@ -922,8 +942,8 @@ usage limit with it is reached (429)". The handler passes both on as a `Retryabl
 owner reads why rather than "Internal error"; the SDK's error is its `cause`, which the worker's log
 prints after it. A 400, a 404 or a 422 says Relay's request was wrong, Relay's bug: it stays the
 SDK's error, hidden from the owner like any other. Changing the instructions raises the version in a product's
-enrichment hash, so every product is asked again; it was raised to 2 for these, and to 3 for PK's
-fields.
+enrichment hash, so every product is asked again; it was raised to 2 for these, to 3 for PK's
+fields and to 4 for the photo.
 `npm run test:live` asks the real model about three products, then runs a pipeline of 24 through
 the API and a worker told to use it, and checks each product's category and each batch's cost.
 Billed to the key in `.env`: run by hand only, never in CI. _Built in J.1; the pipeline in J.2._
@@ -3491,6 +3511,7 @@ A spec line that survives contact with code should be **edited, not defended**.
 | 2026-10-28 | §9.2 — `job.updated` carries `progress`, and progress emits are throttled to one per job per 500 ms with the last one always sent. The window governs the database write too: one clock, one staleness window, and it also bounds the write amplification a client could ask for with `steps: 100`. A12b registered for both halves. |
 | 2026-10-28 | §5, §6.2, §9.2, D22 — `CANCELLED` and `cancelRequested` added, with `POST /jobs/:id/cancel`. The API may finish only a `QUEUED` job; a `RUNNING` one is finished by the worker when its handler stops at a boundary. The worker checks the flag before claiming, so a cancel never strands a job and a retry never re-runs a cancelled handler. A cancel of a job that already succeeded or was dead-lettered is `409 JOB_ALREADY_FINISHED`; only an already-cancelled job answers `202`. §4.3's `progress` row corrected to `<=`. |
 | 2026-10-28 | §6.2, §14, D11 — **decided**: `POST /jobs/retry` re-drives dead letters by type, error code and dead-letter window, one bounded batch per call, writing outbox rows in the same transaction so the relay publishes them. A5c registered. The dead-letter error codes are one list the worker's writes are checked against at compile time. |
+| 2026-12-17 | §4.7, §6.3d — `ai.enrich` is shown the product's photo (PK, K.7): the stored `medium` size, read by the worker and sent base64 after the list, under its sku, once `image.process` has made the sizes for the product's current URL. The instructions say what a photo may give — color, pattern, shape, visible parts — and never a material, size or brand. The image's URL joins the enrichment hash, so a photo made or replaced since reads as `PENDING`; a write about a photo is conditional on the image still being made for it. After a refusal the corrective request goes without photos. The version is 4. The fake tags a pictured product `pictured`, and `[llm:declines-photo]` declines a request showing that product's photo. |
 | 2026-12-17 | §4.7, §6.3d, D36 — `ai.enrich` reads more than a category (PK, K.1–K.6). Nine columns on `Product` — `brand`, `color`, `material`, `size`, the enums `gender` and `ageGroup`, `seoTitle`, `seoDescription` and `generatedDescription` — set only when `READY`, by one CHECK. The instructions ask for them from the product's text alone, with the facts-only rule; the reply's schema carries them, the check holds each length, and a description for a product that has its own is dropped. The generated description has a column of its own and never goes in `description` (D36). `GET /products` shows them under `attributes`, `seo` and `generatedDescription`. The enrichment version is 3, so every product is asked again the next time it is named. The fake answers each field, and `[llm:overlong]` makes it write an SEO title past its length, which A19 now refuses. |
 | 2026-12-15 | §14 — A18 proves its batches ran at once: the most of its five jobs running at one moment, from their `startedAt` and `finishedAt`, must be five, less one per batch retried. It had shown only that none stalled, which a worker running them one by one passes too. 5 at once locally in 22 s; a worker at concurrency 2 fails it. Parked by the review of 2026-11-24. |
 | 2026-12-15 | §14 — shared test setup. `trackedAccounts(prefix, server)` in `test/support/http.ts` registers accounts and deletes them all in one call, replacing a wrapper twelve integration specs had copied; `uploadCsv` uploads through a slip, replacing two copies. The assertion harness now deletes every account `signUp()` made when it stops, after its processes are gone; it deleted none. Parked by the review of 2026-11-24. |

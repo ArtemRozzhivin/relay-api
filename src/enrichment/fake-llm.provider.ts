@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { CATEGORIES } from './taxonomy.js';
 import { FIELD_MAX_LENGTH } from './enrichment-reply.js';
+import { MAX_PHOTO_TOKENS } from './enrichment-photo.js';
 import {
   LlmRateLimitError,
   LlmUnavailableError,
@@ -37,6 +38,16 @@ const tagsOf = (name: string) =>
   ].slice(0, 3);
 
 const tokens = (text: string) => Math.ceil(text.length / CHARACTERS_PER_TOKEN);
+
+// A photo is counted at the most it could cost, not by its base64.
+const tokensOf = ({ products, ...request }: LlmRequest) =>
+  tokens(
+    JSON.stringify({
+      products: products.map(({ photo: _photo, ...product }) => product),
+      ...request,
+    }),
+  ) +
+  products.filter(({ photo }) => photo).length * MAX_PHOTO_TOKENS;
 
 const wordsOf = (name: string) =>
   name.replace(DIRECTIVE, '').toLowerCase().split(/\s+/).filter(Boolean);
@@ -112,13 +123,19 @@ export class FakeLlmProvider implements LlmProvider {
       await sleep(SLOW_REPLY_MS);
     }
 
+    // Declined as a real model may decline a photo: the whole request.
+    if (this.holding(request, 'declines-photo').some(({ photo }) => photo)) {
+      return {
+        text: '',
+        tokensIn: tokensOf(request),
+        tokensOut: 0,
+        declined: 'general_harms',
+      };
+    }
+
     const text = this.answer(request);
 
-    return {
-      text,
-      tokensIn: tokens(JSON.stringify(request)),
-      tokensOut: tokens(text),
-    };
+    return { text, tokensIn: tokensOf(request), tokensOut: tokens(text) };
   }
 
   private directivesOf(product: EnrichmentInput) {
@@ -147,7 +164,8 @@ export class FakeLlmProvider implements LlmProvider {
       return {
         sku: product.sku,
         category,
-        tags: tagsOf(product.name),
+        // So a test can tell the photo was seen.
+        tags: [...tagsOf(product.name), ...(product.photo ? ['pictured'] : [])],
         brand: words.length > 1 ? fit(words[0], FIELD_MAX_LENGTH.brand) : null,
         color: firstOf(words, COLORS),
         material: firstOf(words, MATERIALS),

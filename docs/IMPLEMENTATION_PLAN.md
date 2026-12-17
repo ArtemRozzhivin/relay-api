@@ -1235,7 +1235,7 @@ photo, K.8 the order of a pipeline's jobs. K.9 is measured afterwards, by hand.
   write stores, so none of them builds alone. Enum values are checked exactly, as the category's
   are, though the API does not promise their capitals: a wrong one gets the corrective request._
   ```
-- [ ] **K.7 · The photo** — the worker reads the `medium` copy of each product whose image is
+- [x] **K.7 · The photo** — the worker reads the `medium` copy of each product whose image is
   `READY` for its current URL and sends it, as base64, beside that product's text; one whose
   image failed, or that has none, is asked from its text. The instructions say what a photo may
   and may not tell. The enrichment hash takes in the photo's source URL, so a new photo asks
@@ -1244,6 +1244,10 @@ photo, K.8 the order of a pipeline's jobs. K.9 is measured afterwards, by hand.
   Claude's `⌈w/28⌉ × ⌈h/28⌉` tokens in its worst case. The fake answers a product with a photo
   so a test can tell it was seen. An `ai.enrich` submitted on its own uses a photo that is ready
   and does not wait for one.
+  ```
+  _Done 2026-12-17. An answer made without the photo — its file gone, or declined — is recorded
+  as made from the photo the product had: asking again would meet the same file or refusal._
+  ```
 - [ ] **K.8 · Photos first in a pipeline** — the import's fan-out sends a product whose image is
   not yet `READY` to an `image.process` batch only; that batch, as it ends, writes the
   `ai.enrich` batches for its products — each image it made or failed — raising `pendingChildren`

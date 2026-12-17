@@ -8,7 +8,10 @@ import { EntitlementsService } from '../billing/entitlements.service.js';
 import { productImageKey } from '../storage/object-keys.js';
 import { IMAGE_SIZES, type ImageSize } from '../images/image-output.js';
 import type { ListProductsQuery } from './products.schema.js';
-import { hashEnrichmentInput } from '../enrichment/enrichment-input.js';
+import {
+  hashEnrichmentInput,
+  type EnrichmentSource,
+} from '../enrichment/enrichment-input.js';
 import type { Enrichment } from '../enrichment/enrichment-reply.js';
 import {
   enrichmentState,
@@ -70,11 +73,9 @@ const NO_ENRICHMENT = {
   generatedDescription: null,
 } satisfies Prisma.ProductUpdateManyMutationInput;
 
-/** The text a product was enriched from, which its record is conditional on. */
-interface EnrichedFrom {
+/** What a product was enriched from, which its record is conditional on. */
+interface EnrichedFrom extends EnrichmentSource {
   id: string;
-  name: string;
-  description: string | null;
 }
 
 /** One product as an import writes it, after its row has been validated. */
@@ -253,6 +254,9 @@ export class ProductsService {
         sku: true,
         name: true,
         description: true,
+        imageUrl: true,
+        imageStatus: true,
+        imageSourceUrl: true,
         enrichmentStatus: true,
         enrichmentInputHash: true,
       },
@@ -308,16 +312,21 @@ export class ProductsService {
   private async recordEnrichment(
     client: Prisma.TransactionClient,
     userId: string,
-    { id, name, description }: EnrichedFrom,
+    { id, name, description, photo }: EnrichedFrom,
     data: Prisma.ProductUpdateManyMutationInput,
   ) {
-    const inputHash = hashEnrichmentInput({ name, description });
+    const inputHash = hashEnrichmentInput({ name, description, photo });
     const { count } = await client.product.updateMany({
       where: {
         id,
         userId,
         name,
         description,
+        // An answer about a photo is kept only while that photo is the
+        // product's: a newer job may have answered about the one it has now.
+        ...(photo === null
+          ? {}
+          : { imageUrl: photo, imageSourceUrl: photo, imageStatus: 'READY' }),
         ...(data.enrichmentStatus === 'FAILED'
           ? {
               OR: notReady(
@@ -414,6 +423,8 @@ export class ProductsService {
     let enrichment: ProductEnrichment;
     const enrichmentNow = enrichmentState({
       ...product,
+      imageStatus,
+      imageSourceUrl,
       enrichmentStatus,
       enrichmentInputHash,
     });
