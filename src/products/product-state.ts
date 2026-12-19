@@ -1,8 +1,10 @@
 import type { Conclusion } from '../generated/prisma/enums.js';
 import {
+  enrichmentInputHashSql,
   hashEnrichmentInput,
   type EnrichmentSource,
 } from '../enrichment/enrichment-input.js';
+import { Prisma } from '../generated/prisma/client.js';
 
 export type { Conclusion };
 
@@ -64,6 +66,23 @@ export const enrichmentState = (
   hashEnrichmentInput(enrichmentSourceOf(product))
     ? concluded(product.enrichmentStatus)
     : 'PENDING';
+
+// enrichmentPhotoUrl over a Product row's columns.
+const photoUrlSql = Prisma.sql`CASE WHEN "imageUrl" IS NOT NULL AND "imageSourceUrl" = "imageUrl" AND "imageStatus" = 'READY' THEN "imageUrl" END`;
+
+/**
+ * `enrichmentState` in SQL, over a `Product` row's columns: `'PENDING'`,
+ * `'READY'` or `'FAILED'` as text. For a filter to match what the list
+ * reports; the products' integration tests hold the two together. A `CASE`
+ * tries its branches in order, so a product never enriched costs no hash.
+ */
+export const enrichmentStateSql = Prisma.sql`CASE WHEN "enrichmentStatus" IS NULL THEN 'PENDING' WHEN "enrichmentInputHash" = ${enrichmentInputHashSql(
+  {
+    name: Prisma.sql`"name"`,
+    description: Prisma.sql`"description"`,
+    photoUrl: photoUrlSql,
+  },
+)} THEN "enrichmentStatus"::text ELSE 'PENDING' END`;
 
 /**
  * Whether ai.enrich has an answer for the product's current name, description

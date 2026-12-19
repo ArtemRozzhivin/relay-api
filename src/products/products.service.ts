@@ -1,6 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../prisma/prisma.service.js';
-import type { Prisma, Product } from '../generated/prisma/client.js';
+import { Prisma, type Product } from '../generated/prisma/client.js';
 import { toPage } from '../common/pagination/cursor.js';
 import { StorageService } from '../storage/storage.service.js';
 import { lockAccount } from '../prisma/account-lock.js';
@@ -13,6 +13,7 @@ import type { Enrichment } from '../enrichment/enrichment-reply.js';
 import {
   enrichmentSourceOf,
   enrichmentState,
+  enrichmentStateSql,
   imageState,
   type Conclusion,
 } from './product-state.js';
@@ -98,10 +99,57 @@ export interface ProductRow {
   imageUrl: string | null;
 }
 
-// Prisma sends `contains` to Postgres as ILIKE '%' || value || '%' and leaves
-// the value's own % and _ as wildcards: "50%" would find "500 ml". Escaped with
-// a backslash, ILIKE's default escape character, they match only themselves.
+// ILIKE reads a value's own % and _ as wildcards: "50%" would find "500 ml".
+// Escaped with a backslash, ILIKE's default escape character, they match only
+// themselves.
 const asLikeLiteral = (text: string) => text.replace(/[\\%_]/g, '\\$&');
+
+/**
+ * The account's products a list query asks for, as a SQL condition: every
+ * filter given, and-ed. A category is a READY enrichment's, so it matches
+ * only a product enriched for what it has now, as the list reports it.
+ */
+const matchingProducts = (
+  userId: string,
+  { q, priceMin, priceMax, currency, enrichment, category }: ListProductsQuery,
+) => {
+  const conditions = [Prisma.sql`"userId" = ${userId}::uuid`];
+
+  if (q !== undefined) {
+    const pattern = `%${asLikeLiteral(q)}%`;
+
+    conditions.push(
+      Prisma.sql`("sku" ILIKE ${pattern} OR "name" ILIKE ${pattern})`,
+    );
+  }
+
+  if (priceMin !== undefined) {
+    conditions.push(Prisma.sql`"priceCents" >= ${priceMin}`);
+  }
+
+  if (priceMax !== undefined) {
+    conditions.push(Prisma.sql`"priceCents" <= ${priceMax}`);
+  }
+
+  if (currency !== undefined) {
+    conditions.push(Prisma.sql`"currency" = ${currency}`);
+  }
+
+  if (category !== undefined) {
+    conditions.push(
+      Prisma.sql`"category"::text IN (${Prisma.join(category)})`,
+      Prisma.sql`${enrichmentStateSql} = 'READY'`,
+    );
+  }
+
+  if (enrichment !== undefined) {
+    conditions.push(
+      Prisma.sql`${enrichmentStateSql} IN (${Prisma.join(enrichment)})`,
+    );
+  }
+
+  return Prisma.join(conditions, ' AND ');
+};
 
 @Injectable()
 export class ProductsService {
@@ -112,43 +160,32 @@ export class ProductsService {
   ) {}
 
   /**
-   * The caller's catalog in sku order, one page per call (D14). Read from the
-   * `(userId, sku)` index the import already matches on, so a page deep in a
-   * 20 000-product catalog costs what the first one does.
-   */
-  /**
    * One page of the account's catalog, by sku, with how many products match
-   * in all. A catalog is bounded by its plan, at most a few thousand rows, so
-   * the count is one cheap query; the job list, unbounded, keeps none (D14).
+   * in all (D14). A catalog is bounded by its plan, at most a few thousand
+   * rows, so the count is one cheap query; the job list, unbounded, keeps
+   * none.
    *
-   * @param q found anywhere in the sku or the name, in any case. A `%` or `_`
-   * in it is that character, not a wildcard.
+   * Written in SQL, since the enrichment a filter matches is the one the
+   * list reports, which only SQL can work out of the stored hash
+   * (`enrichmentStateSql`). The page's ids come from that query and their
+   * rows from Prisma, typed.
    */
-  async findMany(userId: string, { q, limit, cursor }: ListProductsQuery) {
-    const search = q === undefined ? undefined : asLikeLiteral(q);
-    const matching: Prisma.ProductWhereInput = {
-      userId,
-      ...(search
-        ? {
-            OR: [
-              { sku: { contains: search, mode: 'insensitive' } },
-              { name: { contains: search, mode: 'insensitive' } },
-            ],
-          }
-        : {}),
-    };
+  async findMany(userId: string, query: ListProductsQuery) {
+    const { limit, cursor } = query;
+    const matching = matchingProducts(userId, query);
+    const after = cursor ? Prisma.sql`AND "sku" > ${cursor.sku}` : Prisma.empty;
 
-    const [rows, total] = await Promise.all([
-      this.prisma.product.findMany({
-        where: {
-          ...matching,
-          ...(cursor ? { sku: { gt: cursor.sku } } : {}),
-        },
-        orderBy: { sku: 'asc' },
-        take: limit + 1,
-      }),
-      this.prisma.product.count({ where: matching }),
+    const [found, [{ total }]] = await Promise.all([
+      this.prisma.$queryRaw<{ id: string }[]>`
+        SELECT "id" FROM "Product" WHERE ${matching} ${after}
+        ORDER BY "sku" LIMIT ${limit + 1}`,
+      this.prisma.$queryRaw<[{ total: number }]>`
+        SELECT count(*)::int AS "total" FROM "Product" WHERE ${matching}`,
     ]);
+    const rows = await this.prisma.product.findMany({
+      where: { id: { in: found.map(({ id }) => id) } },
+      orderBy: { sku: 'asc' },
+    });
 
     const page = toPage(rows, limit, (product) => ({ sku: product.sku }));
 
