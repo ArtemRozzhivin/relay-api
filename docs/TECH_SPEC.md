@@ -517,6 +517,7 @@ is echoed in the `X-Request-Id` response header and is the same value stored on
 | `GET` | `/jobs` | access | `200` | Newest first. Filter `?status=`, `?type=`, `?pipelineId=` (one pipeline's jobs; another account's reads as none); `?limit=` (1–100, default 20) and `?cursor=` from the previous page. Returns `{ items, nextCursor }`, `nextCursor` `null` on the last page. No `total`, no `offset` (D14) |
 | `GET` | `/jobs/dead-letters` | access | `200` | The caller's dead letters, oldest-dead first, matching `POST /jobs/retry`'s filter — `?type=`, `?errorCode=`, `?deadLetteredFrom=`, `?deadLetteredTo=`, none required — in the order a re-drive with the same filter takes them. The re-drive skips a type at its cap, and later dead letters take its places (D32). Paged like `/jobs`: `?limit=` (1–100), `?cursor=` → `{ items, nextCursor }`. Send an offset's `+` as `%2B`: a query string reads `+` as a space, and the instant is refused. A scroll is not a snapshot; to page through a fixed set, set `deadLetteredTo` a few seconds in the past. See D11 |
 | `GET` | `/products` | access | `200` | The caller's catalog in `sku` order, paged like `/jobs`: `?limit=`, `?cursor=` → `{ items, nextCursor, total }` (D14). `?q=` (1–100 characters, trimmed) finds products whose sku or name holds it, in any case; `%`, `_` and `\` in it match only themselves. Filters, and-ed with it and with each other: `?priceMin=` and `?priceMax=`, whole cents from 0 to 999 999 999, inclusive, compared whatever the currency, so a catalog that mixes currencies is narrowed with `?currency=` (three letters, any case); `?enrichment=` (`PENDING`, `READY`, `FAILED`) the state the list reports (§6.3d); `?category=` a READY enrichment's, so a product enriched from text it has since changed matches none. A status or category is repeated to give more than one; a lowest price above the highest, an empty value or one outside its list is `400`. A cursor is a sku, so one taken under some filters goes on from that sku under others. `total` counts what matches, on every page: unlike a job list, a catalog is bounded by its plan, so the count is one cheap query. Each product carries `image` (§6.3c) and `enrichment` (§6.3d) |
+| `GET` | `/products/export` | access | `200` / `400` | The caller's catalog as one CSV file, `text/csv; charset=utf-8`, named `products-YYYY-MM-DD.csv` (UTC) in `Content-Disposition`: every product `GET /products` would list under the same filters, in the same order, across all its pages. Takes the list's filters and refuses the same values, and `?limit=` and `?cursor=` besides: the whole match comes back. 10 a minute per account. See §6.3g, D38 |
 | `POST` | `/jobs/:id/retry` | access | `202` / `409` / `429` | Re-drive a `DEAD_LETTERED` job. It resumes from its checkpoint; `?from=start` discards it and does the work again from the beginning. `409 JOB_NOT_DEAD_LETTERED` for any other; `429 TOO_MANY_UNFINISHED_JOBS` past the same caps as a submit (D32). Phase 6. See D6b, D26 |
 | `POST` | `/jobs/retry` | access | `202` | Re-drive the caller's dead letters matching `{ type?, errorCode?, deadLetteredFrom?, deadLetteredTo? }` — at least one required — a bounded batch (`limit`, default 500, max 1000) per call. Returns `{ redriven, remaining }`; call again until `remaining` is 0, with `deadLetteredTo` set so jobs that die again meanwhile are not picked up again. `dryRun: true` counts and changes nothing. Every job resumes from its checkpoint — there is no bulk `from=start`; restart one with `POST /jobs/:id/retry?from=start`. An `import.csv` whose upload has expired (7 days, §13.4) dead-letters again at once, `TERMINAL_FAILURE`. `import.csv`, `image.process` and `ai.enrich` come back only as far as the caller's caps have room (D32); the rest stay in `remaining`. Read a batch before sending it with `GET /jobs/dead-letters`. See D11 |
 | `POST` | `/jobs/:id/cancel` | access | `202` / `409` | `202`: `CANCELLED` if it had not started; still `RUNNING` with `cancelRequested` if a handler has it; still `QUEUED` with `cancelRequested` if its effect has already committed — it will end `SUCCEEDED`, since a charge that went through cannot be undone by saying so (§5.2); or **already** `CANCELLED`, so a retried cancel gets the first answer again. `409 JOB_ALREADY_FINISHED` if it had succeeded or been dead-lettered — the cancel changed nothing, the same way a re-drive of a job that is not dead-lettered is a `409`. `409 JOB_NOT_CANCELLABLE` for a pipeline's `pipeline.finalize`, which is what finishes the pipeline (§6.3e) |
@@ -651,7 +652,10 @@ accepted is still answered as one after its file has expired from the bucket (D1
 checks the prefix again: what it runs is the stored row, not the request the API checked.
 
 **The file.** A header row is required, matched case-insensitively, after an optional byte-order
-mark; any other column is ignored, because a store export carries dozens.
+mark; any other column is ignored, because a store export carries dozens. A cell starting with a
+`'` before `=`, `+`, `-`, `@`, a tab or a carriage return, or the full-width `＝＋－＠`, loses
+the `'`: it is how an export keeps a spreadsheet from running a cell as a formula (§6.3g), so a
+seller who means a leading `'` there loses it too.
 
 | Column | Required | Rule |
 |---|---|---|
@@ -663,7 +667,9 @@ mark; any other column is ignored, because a store export carries dozens.
 | `imageUrl` | | `http` or `https` only — it is fetched in phase C |
 
 **What happens to it.** The file is read as a stream and written 500 valid rows per statement
-(§4.7, D30), so memory holds one batch however long the file is: while a batch is being written
+(§4.7, D30), so memory holds one batch however long the file is. A row for a sku the store has,
+with the values it already holds, is left as it is, `updatedAt` included, and still counted as
+imported: while a batch is being written
 the parser asks for no more, the download pauses, and S3 waits. A **bad row** — a missing cell, a
 price that does not parse, a NUL character Postgres cannot store (§6.4) — is counted and skipped;
 it never fails the import. A **bad file**
@@ -1199,6 +1205,51 @@ made an admin in the database — `UPDATE "User" SET role = 'ADMIN' WHERE email 
 reaches its token at its next login or refresh: within the access token's 15 minutes for a client
 that keeps its session alive. _Built in F.1 (the keys and their revoking) and F.2 (using
 them: A25, A26)._
+
+### 6.3g `GET /products/export` — the catalog as a CSV file
+
+A seller takes Relay's work back to their store as one file, and can edit it and send it back
+through the import. The list pages 100 at a time and counts against the 300-a-minute baseline,
+so 5 000 products would be 50 requests; the export is one.
+
+**What it holds.** Every product the filters match — the list's own, and-ed the same way (§6.2)
+— by sku, as the list orders them. One row per product, under a header, in this order:
+
+| Column | Value |
+|---|---|
+| `sku`, `name`, `price`, `currency`, `description`, `imageUrl` | The import's own columns under its names (§6.3b), so the file imports back as it is. `price` in the form the import reads, `59.00`, written from the cents so it reads back exactly; `description` and `imageUrl` empty when the product has none. `imageUrl` is the seller's own link |
+| `enrichmentStatus` | `PENDING`, `READY` or `FAILED`, as the list reports it (§6.3d): `PENDING` for an answer about text or a photo the product has since replaced, or made under older instructions |
+| `category`, `tags`, `brand`, `color`, `material`, `size`, `gender`, `ageGroup`, `seoTitle`, `seoDescription`, `generatedDescription` | The enrichment's answer, only where `enrichmentStatus` is `READY`, and otherwise empty: a stale answer is about a product that is no longer there. `tags` in one cell, joined by `, `, what most store imports read; an attribute the model left `null` is empty |
+| `imageStatus` | `PENDING`, `READY` or `FAILED` (§6.3c); empty for a product without an `imageUrl` |
+
+The import skips every column after the first six. The processed image sizes are not in the
+file: their links are signed for an hour (§6.3c), and the file outlives that. Stable links would
+be their own change.
+
+**The file's form.** UTF-8 with a byte order mark, which Excel needs to read a name outside
+ASCII, as the import's error report has. A cell holding a comma, a quote or a line break is
+quoted. A cell starting with `=`, `+`, `-`, `@`, a tab or a carriage return, or their full-width
+forms, is written with a `'` before it (csv-stringify's `escape_formulas`): a spreadsheet would
+otherwise run `=HYPERLINK(…)` from a seller's own file as a formula. The import takes that `'`
+off again (§6.3b), so an exported file imported unchanged changes no product, `updatedAt`
+included — an import leaves a row that holds the file's values as it is.
+
+**How it is answered.** Streamed as it is read, 500 products at a time by sku: memory holds one
+batch, a few megabytes with every description at its longest, whatever the catalog's size. The
+first batch is read before anything is sent, so a failure to read it is still a JSON error; one
+part way through cuts the connection off, which a client sees as a failed download, never as a
+complete file. No link is signed. Each batch is its own query, not one snapshot: a product
+imported while the file is being sent appears if its sku is still ahead, as it would to a client
+paging through the list. Timed with 5 000 products whose descriptions are all 5 000 characters,
+a 25 MB file: 0.3 s for the whole file, 0.4 s with `?enrichment=READY`, whose hash every row
+needs; at most 8 MB held while a slow reader took it, where the whole catalog read at once holds
+27 MB.
+
+**Errors** stay JSON envelopes, as everywhere (§6.1): `400 VALIDATION_FAILED` for what the list
+refuses, and for `?limit=` and `?cursor=`; `401`; `429 TOO_MANY_REQUESTS` past 10 a minute per
+account, since each is a whole catalog where a page is a hundred. `Content-Disposition` is in
+CORS's exposed headers, so a dashboard can save the file under the server's name. A `read` key
+may export (§6.3f).
 
 ### 6.4 Validation
 
@@ -3147,6 +3198,7 @@ to settle it.
 | D14 | ~~Cursor pagination~~ | A list endpoint where offset pagination measurably hurts | **DECIDED 2026-11-09** — keyset cursors on `/jobs` and `/products`, measured below; `/jobs/dead-letters` since 2026-11-18 |
 | D15 | ~~Job types beyond `MOCK` / `CHARGE`~~ | A real use case | **DECIDED 2026-10-26** — the real-job proposal is that use case: `import.csv`, `image.process`, then PD–PE (below) |
 | D16 | ~~Do replays bypass the rate limiter?~~ | A client retrying with the same key gets `429` for a job already accepted | **DECIDED 2026-11-13** — no: a replay counts like any request, and its retry after `Retry-After` is answered with the accepted job. Below |
+| D38 | ~~An export answered at once, or made by a job~~ | A seller takes the catalog back to their store (#38) | **DECIDED 2026-12-21** — at once, streamed: a store holds at most 5 000 products, which take under a second and a few megabytes held, and the client gets the file from the request it made, not from a job it polls and a signed link it then fetches. An `export.csv` job writing to S3, as the import's error report is, would scale past any catalog Relay allows and survive a dropped connection, at the cost of a job type, a bucket object, a cap and a link to sign; the trigger to move is a catalog limit that makes the request slow. Cells a spreadsheet would run as a formula are escaped with a `'`, which the import takes off, so the file is both safe to open and still importable as it is; the cost is a seller's own leading `'` before one of those characters, which the import now drops. §6.3g |
 | D37 | ~~A product's photo, or its enrichment, first?~~ | PK shows the model the photo | **DECIDED 2026-12-17** — the photo first, in a pipeline: the import gives a product whose image is still to be made to its image batch only, and that batch hands it on to be enriched once the image is concluded (§6.3e). Run side by side, as before, a product would often be enriched before its photo existed, then read `PENDING` and be asked again: two requests, and the first one's answer from text alone. The cost: an image product's enrichment waits for its image batch, and an image batch that dead-letters, or is cancelled, leaves its products unenriched until next named, since a re-drive no longer holds a place in the pipeline. A job fans out once, so a retried import cannot plan a second batch for products its image batch has handed on. `ai.enrich` on its own uses a photo that is ready and waits for none. |
 | D36 | ~~Where the enrichment's new fields live~~ | PK adds nine | **DECIDED 2026-12-17** — nine columns on `Product`, two of them Postgres enums, not one JSON column: the database holds `gender` and `ageGroup` to their values as it holds `category`, and a later filter by brand or color is a plain query. The generated description has a column of its own and never goes in `description`: the seller's text stays theirs, `description` is in the enrichment hash, so writing it would make the product read as changed, and a re-import of the same file would erase it. §4.7, §6.3d |
 | D35 | ~~Managed Postgres, or on the server~~ | Phase 11 buys the host | **DECIDED 2026-12-04** — on the server, beside the API. Neon's free hours run out by day 17 because the outbox relay reads the database every second; the other managed options are paid or keep no backup we can restore. Backups and the restore become ours (11.7). §15.4 |
@@ -3560,6 +3612,7 @@ A spec line that survives contact with code should be **edited, not defended**.
 | 2026-10-28 | §9.2 — `job.updated` carries `progress`, and progress emits are throttled to one per job per 500 ms with the last one always sent. The window governs the database write too: one clock, one staleness window, and it also bounds the write amplification a client could ask for with `steps: 100`. A12b registered for both halves. |
 | 2026-10-28 | §5, §6.2, §9.2, D22 — `CANCELLED` and `cancelRequested` added, with `POST /jobs/:id/cancel`. The API may finish only a `QUEUED` job; a `RUNNING` one is finished by the worker when its handler stops at a boundary. The worker checks the flag before claiming, so a cancel never strands a job and a retry never re-runs a cancelled handler. A cancel of a job that already succeeded or was dead-lettered is `409 JOB_ALREADY_FINISHED`; only an already-cancelled job answers `202`. §4.3's `progress` row corrected to `<=`. |
 | 2026-10-28 | §6.2, §14, D11 — **decided**: `POST /jobs/retry` re-drives dead letters by type, error code and dead-letter window, one bounded batch per call, writing outbox rows in the same transaction so the relay publishes them. A5c registered. The dead-letter error codes are one list the worker's writes are checked against at compile time. |
+| 2026-12-21 | §6.2, §6.3b, §6.3g, D38 — `GET /products/export` answers the catalog as one CSV file (issue #38): the list's filters, its order, every page; the import's six columns first so the file imports back as it is, then the enrichment as the list reports it and the image status. Streamed 500 products at a time, no link signed. Cells a spreadsheet would run as a formula get a `'`, which the import now takes off. The import also leaves a row that already holds the file's values as it is, `updatedAt` included, where it rewrote every row: so an exported file imported unchanged changes no product. `Content-Disposition` is exposed to CORS. 10 a minute per account. |
 | 2026-12-21 | §6.3 — `TOO_MANY_UNFINISHED_JOBS`'s message names the type in words, "CSV import", "image processing" or "AI enrichment", not `import.csv`, and ends "try again when one of them finishes" rather than "send this one when…" (issue #35). The dashboard shows the message as it is, on its submit and Retry buttons alike; the name sits beside the cap in `UNFINISHED_CAPS`, so a capped type cannot be added without one. The code, the 429 and the absent `Retry-After` are unchanged. `POST /jobs/retry` never answers with it: it leaves a capped type's dead letters in `remaining`. |
 | 2026-12-18 | §6.2, §6.3d — `GET /products` filters by price, currency, enrichment state and category (issue #32). The enrichment a filter matches is the one the list reports, `PENDING` for an answer made from text or a photo the product has since replaced, or under older instructions; that is decided by comparing a stored hash with the input's, so the list query is SQL, which works the hash out from the row's columns as `hashEnrichmentInput` does (JSON.stringify and `to_json` escape alike) and returns the page's ids, whose rows Prisma then reads. An integration test puts awkward text — quotes, backslashes, control characters, emoji, U+2028 — through both and checks the filter finds exactly what the list reports. The alternatives: reading every product into Node to filter it, up to 25 MB for 5 000 products with long descriptions; or a stored "current input" column, which every write of a name, description or image would have to keep right and an instructions change would leave stale. Prices compare whatever the currency, with `?currency=` to narrow first. Timed with 5 000 products and every filter: some 12 ms a page, 110 ms when every description is 5 000 characters long, the hash's cost; no index helps it. An image-status filter would cost as little, the same way; not asked for. |
 | 2026-12-17 | §6.3d — PK measured on the real model (K.9). On Sonnet 5.5 and Haiku 5.5 alike, at effort `low`: the brand, gender, material and size the text gives; the color only the photo shows; no attribute and no description for `Mug` alone; a link and a phone number printed in a photo not copied. A batch of 20 with photos: Sonnet 18.2 s, 12 579 tokens in and 3 689 out, $0.062; Haiku 17.9 s, $0.0038. The key's tier allows 2 000 000 input tokens a minute, so the 20 requests a minute `AI_QUEUE_LIMIT_MAX` allows, about 250 000 tokens, do not reach it. No refusal was seen, so how one looks with photos attached is still unmeasured. |

@@ -87,10 +87,24 @@ describe('rate limits', () => {
     },
   );
 
-  it.each([
+  it.each<{
+    route: string;
+    method?: 'get' | 'post';
+    path: () => string;
+    limit: number;
+    allowed: number;
+  }>([
     // Refused for its missing Idempotency-Key, so no job is made.
     { route: 'POST /jobs', path: () => '/jobs', limit: 60, allowed: 400 },
     { route: 'POST /uploads', path: () => '/uploads', limit: 10, allowed: 200 },
+    // Refused for a page size it does not take, so no catalog is read.
+    {
+      route: 'GET /products/export',
+      method: 'get',
+      path: () => '/products/export?limit=1',
+      limit: 10,
+      allowed: 400,
+    },
     // A different job each time, all counted against the one route; none is
     // the caller's to re-drive.
     {
@@ -108,14 +122,16 @@ describe('rate limits', () => {
     },
   ])(
     'allows $limit requests to $route per account, from any address',
-    async ({ path, limit, allowed }) => {
-      const send = (token: string, from: string) =>
-        request(server)
-          .post(path())
+    async ({ method = 'post', path, limit, allowed }) => {
+      const send = (token: string, from: string) => {
+        const sent = request(server)
+          [method](path())
           .set('Authorization', `Bearer ${token}`)
           .set('X-Forwarded-For', from)
-          .set('Origin', ALLOWED)
-          .send({});
+          .set('Origin', ALLOWED);
+
+        return method === 'post' ? sent.send({}) : sent;
+      };
 
       for (let i = 0; i < limit; i++) {
         expect((await send(alice, newAddress())).status).toBe(allowed);

@@ -31,6 +31,8 @@ those claims has a test that kills real processes to prove it.
 - **A searchable catalog.** `GET /products` pages by sku, searches the sku and name, and filters by
   price, currency, enrichment state and category, counting the matches. The enrichment state a
   filter matches is the one the list reports, worked out in SQL from the same hash.
+  `GET /products/export` gives the same match as one CSV file, streamed, with the AI's work
+  beside the import's own columns, so the file can be edited and imported back.
 - **Limits per account.** Caps on unfinished jobs, one running pipeline, a store's products (500
   on Free, 5 000 on Pro) and 20 uploads a day, so one account cannot fill the queues or the bucket
   for the others; and no photos sent to the model for the rest of a day once it has refused five
@@ -132,7 +134,7 @@ The full list, with the SQL each test checks, is §14 of the
 | A release | About 4 minutes from a green CI to live: the images built in 3, the server switched in 55 s |
 | A restore | The server's nightly dump, 32 KB, into an empty database in 3 s, every table equal by count and checksum |
 | AI cost | A batch of 20 products with photos: $0.062 on Claude Sonnet 5.5, $0.0038 on Haiku 5.5, in about 18 s; a full Pro store of 5 000 about $15.50 or $0.95 (K.9) |
-| Tests | 1129: 490 unit, 589 integration and 50 assertions. 94% of lines and 88% of branches covered by the unit and integration tiers together |
+| Tests | 1193: 519 unit, 624 integration and 50 assertions. 94% of lines and 88% of branches covered by the unit and integration tiers together |
 
 The load figures come from k6 against _the box_: the API, two workers and Redis on two pinned
 cores and 4 GB, in Docker on a laptop ([§15.3](docs/TECH_SPEC.md#153-phase-10--written-2026-11-26)).

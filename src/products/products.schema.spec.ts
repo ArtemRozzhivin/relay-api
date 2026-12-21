@@ -3,6 +3,7 @@ import { toPage } from '../common/pagination/cursor.js';
 import {
   PRICE_CENTS_MAX,
   SKU_MAX_LENGTH,
+  exportProductsSchema,
   listProductsSchema,
 } from './products.schema.js';
 
@@ -91,5 +92,44 @@ describe('listProductsSchema', () => {
     ])('refuses %s=%j', (name, value) => {
       expect(parsed({ [name]: value }).success).toBe(false);
     });
+  });
+});
+
+describe('exportProductsSchema', () => {
+  it("takes the list's filters, read as the list reads them", () => {
+    expect(
+      exportProductsSchema.parse({
+        q: ' mug ',
+        priceMin: '100',
+        priceMax: '5000',
+        currency: 'eur',
+        enrichment: 'READY',
+        category: ['kitchen', 'home'],
+      }),
+    ).toEqual({
+      q: 'mug',
+      priceMin: 100,
+      priceMax: 5000,
+      currency: 'EUR',
+      enrichment: ['READY'],
+      category: ['kitchen', 'home'],
+    });
+  });
+
+  // The whole match comes back, so a page size or a position means nothing.
+  it.each([{ limit: '20' }, { cursor: 'abc' }, { sort: 'sku' }])(
+    'refuses %j',
+    (query) => {
+      expect(exportProductsSchema.safeParse(query).success).toBe(false);
+    },
+  );
+
+  it('refuses a lowest price above the highest, naming priceMin', () => {
+    const result = exportProductsSchema.safeParse({
+      priceMin: '200',
+      priceMax: '100',
+    });
+
+    expect(result.error?.issues).toMatchObject([{ path: ['priceMin'] }]);
   });
 });

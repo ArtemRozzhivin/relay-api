@@ -52,48 +52,70 @@ const oneOrMany = <Value extends string>(
     ])
     .meta({ description });
 
-export const listProductsSchema = z
-  .object({
-    // Found anywhere in the sku or the name, in any case. Trimmed, so a stray
-    // space typed after a word doesn't hide every match.
-    q: storableText().trim().min(1).max(PRODUCT_SEARCH_MAX_LENGTH).optional(),
-    // Compared as stored, whatever the product's currency: a catalog that
-    // mixes currencies is narrowed with `currency` first.
-    priceMin: centsParam(
-      'Products priced at this many cents or more, in their own currency',
-    ).optional(),
-    priceMax: centsParam(
-      'Products priced at this many cents or less, in their own currency',
-    ).optional(),
-    currency: z
-      .string()
-      .regex(/^[A-Za-z]{3}$/, 'expected a three-letter currency code')
-      .transform((code) => code.toUpperCase())
-      .meta({ description: 'Products priced in this ISO 4217 currency' })
-      .optional(),
-    enrichment: oneOrMany(
-      z.enum(PRODUCT_STATES),
-      'Products whose enrichment the list reports in one of these states: `PENDING` includes one made from text or a photo the product has since replaced. Repeat it to give more than one',
-    ).optional(),
-    category: oneOrMany(
-      z.enum(ProductCategory),
-      'Products enriched, for what they have now, into one of these categories. Repeat it to give more than one',
-    ).optional(),
-    limit: limitParam,
-    // The last product a page held. Its sku alone is a position: it is unique
-    // within an account, and means the same whatever the filters, so a
-    // cursor taken under one set of filters goes on from that sku under
-    // another.
-    cursor: cursorParam(
-      z.object({ sku: storableText().min(1).max(SKU_MAX_LENGTH) }),
-      SKU_MAX_LENGTH,
-    ).optional(),
-  })
-  .strict()
-  .refine(
+// What both the list and the export take, so "export what I'm looking at"
+// matches the list's rows exactly.
+const filters = {
+  // Found anywhere in the sku or the name, in any case. Trimmed, so a stray
+  // space typed after a word doesn't hide every match.
+  q: storableText().trim().min(1).max(PRODUCT_SEARCH_MAX_LENGTH).optional(),
+  // Compared as stored, whatever the product's currency: a catalog that
+  // mixes currencies is narrowed with `currency` first.
+  priceMin: centsParam(
+    'Products priced at this many cents or more, in their own currency',
+  ).optional(),
+  priceMax: centsParam(
+    'Products priced at this many cents or less, in their own currency',
+  ).optional(),
+  currency: z
+    .string()
+    .regex(/^[A-Za-z]{3}$/, 'expected a three-letter currency code')
+    .transform((code) => code.toUpperCase())
+    .meta({ description: 'Products priced in this ISO 4217 currency' })
+    .optional(),
+  enrichment: oneOrMany(
+    z.enum(PRODUCT_STATES),
+    'Products whose enrichment the list reports in one of these states: `PENDING` includes one made from text or a photo the product has since replaced. Repeat it to give more than one',
+  ).optional(),
+  category: oneOrMany(
+    z.enum(ProductCategory),
+    'Products enriched, for what they have now, into one of these categories. Repeat it to give more than one',
+  ).optional(),
+};
+
+const withPricesInOrder = <
+  Schema extends z.ZodType<{ priceMin?: number; priceMax?: number }>,
+>(
+  schema: Schema,
+) =>
+  schema.refine(
     ({ priceMin, priceMax }) =>
       priceMin === undefined || priceMax === undefined || priceMin <= priceMax,
     { error: 'must not be more than priceMax', path: ['priceMin'] },
   );
 
+export const listProductsSchema = withPricesInOrder(
+  z
+    .object({
+      ...filters,
+      limit: limitParam,
+      // The last product a page held. Its sku alone is a position: it is unique
+      // within an account, and means the same whatever the filters, so a
+      // cursor taken under one set of filters goes on from that sku under
+      // another.
+      cursor: cursorParam(
+        z.object({ sku: storableText().min(1).max(SKU_MAX_LENGTH) }),
+        SKU_MAX_LENGTH,
+      ).optional(),
+    })
+    .strict(),
+);
+
 export type ListProductsQuery = z.infer<typeof listProductsSchema>;
+
+/** The whole match, so neither a page size nor a cursor. */
+export const exportProductsSchema = withPricesInOrder(
+  z.object(filters).strict(),
+);
+
+/** What narrows a catalog, for the list and the export alike. */
+export type ProductFilters = z.infer<typeof exportProductsSchema>;
