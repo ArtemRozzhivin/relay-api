@@ -109,6 +109,7 @@ describe('the API reference', () => {
         '/pipelines',
         '/pipelines/{id}',
         '/products',
+        '/products/export',
       ]),
     );
 
@@ -122,6 +123,7 @@ describe('the API reference', () => {
 
     expect(document.paths['/jobs']!.post!.security).toEqual(either);
     expect(document.paths['/products']!.get!.security).toEqual(either);
+    expect(document.paths['/products/export']!.get!.security).toEqual(either);
     expect(document.paths['/api-keys']!.post!.security).toEqual([
       { session: [] },
     ]);
@@ -141,6 +143,30 @@ describe('the API reference', () => {
         }),
       );
     }
+  });
+
+  // The dashboard checks its mocks against this document, so the file's
+  // answer and its parameters are in it: the list's filters, and no page.
+  it('describes the export as a CSV file, filtered as the list is', () => {
+    const exported = document.paths['/products/export']!.get!;
+    const file = exported.responses['200'] as {
+      content: Record<string, unknown>;
+    };
+
+    expect(Object.keys(file.content)).toEqual(['text/csv']);
+    expect(
+      exported
+        .parameters!.filter((parameter) => parameter.in === 'query')
+        .map(({ name }) => name)
+        .sort(),
+    ).toEqual([
+      'category',
+      'currency',
+      'enrichment',
+      'priceMax',
+      'priceMin',
+      'q',
+    ]);
   });
 
   it('gives every operation an answer for success and one for failure', () => {

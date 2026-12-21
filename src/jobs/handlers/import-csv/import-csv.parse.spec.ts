@@ -1,7 +1,13 @@
 import { Readable } from 'node:stream';
+import { parse } from 'csv-parse/sync';
+import { stringify } from 'csv-stringify/sync';
 import { describe, expect, it } from 'vitest';
 import { TerminalJobError } from '../../../common/errors/app-error.js';
-import { readRows, type ParsedRecord } from './import-csv.parse.js';
+import {
+  readRows,
+  unescapeFormula,
+  type ParsedRecord,
+} from './import-csv.parse.js';
 
 const HEADER = 'sku,name,price,currency\n';
 
@@ -121,5 +127,48 @@ describe('reading an import file', () => {
     ).rejects.toThrow('stopped');
     expect(seen).toEqual(['MUG-1', 'MUG-1']);
     expect(file.destroyed).toBe(true);
+  });
+});
+
+describe('unescapeFormula', () => {
+  // Every first character a cell can have, through the export's escaping
+  // and back. Should csv-stringify start escaping another one, this fails.
+  // Not a lone surrogate half, which is no text: a file cannot carry one,
+  // nor Postgres store it.
+  it('undoes exactly what the export escapes, for every first character', () => {
+    const values = Array.from({ length: 0x10000 }, (_, code) => code)
+      .filter((code) => code < 0xd800 || code > 0xdfff)
+      .map((code) => `${String.fromCharCode(code)}x`);
+    const written = (
+      parse(
+        stringify(
+          values.map((value) => [value]),
+          // Every field quoted, so a bare \r reads back as itself.
+          { escape_formulas: true, quoted: true },
+        ),
+      ) as string[][]
+    ).map(([field]) => field!);
+
+    expect(written.filter((field) => field.startsWith("'"))).toHaveLength(11);
+    expect(written.map(unescapeFormula)).toEqual(values);
+  });
+
+  it("keeps a ' before anything else, which is the seller's own", () => {
+    expect(unescapeFormula("'tis the season")).toBe("'tis the season");
+    expect(unescapeFormula("''=1")).toBe("''=1");
+    expect(unescapeFormula("Rock 'n' roll")).toBe("Rock 'n' roll");
+  });
+
+  it('is applied to every field the import reads', async () => {
+    const { records } = await read([
+      HEADER,
+      `'=A1,'-Mug,'+1.00,'@EUR\n`,
+      `'B-2,Plate,2.00,EUR\n`,
+    ]);
+
+    expect(records.map(({ record }) => record)).toEqual([
+      { sku: '=A1', name: '-Mug', price: '+1.00', currency: '@EUR' },
+      { sku: "'B-2", name: 'Plate', price: '2.00', currency: 'EUR' },
+    ]);
   });
 });

@@ -7,7 +7,7 @@ import { lockAccount } from '../prisma/account-lock.js';
 import { EntitlementsService } from '../billing/entitlements.service.js';
 import { productImageKey } from '../storage/object-keys.js';
 import { IMAGE_SIZES, type ImageSize } from '../images/image-output.js';
-import type { ListProductsQuery } from './products.schema.js';
+import type { ListProductsQuery, ProductFilters } from './products.schema.js';
 import { hashEnrichmentInput } from '../enrichment/enrichment-input.js';
 import type { Enrichment } from '../enrichment/enrichment-reply.js';
 import {
@@ -30,6 +30,10 @@ const notReady = (
   { [status]: 'FAILED' },
   { [input]: { not: value } },
 ];
+
+// How many products an export reads at a time: a few megabytes at most, with
+// every description at its longest, whatever the catalog's size.
+const EXPORT_BATCH = 500;
 
 // Signed per page, never stored: a stored link would have expired by the time
 // anyone opened it. An hour outlives any page a client keeps open.
@@ -105,13 +109,13 @@ export interface ProductRow {
 const asLikeLiteral = (text: string) => text.replace(/[\\%_]/g, '\\$&');
 
 /**
- * The account's products a list query asks for, as a SQL condition: every
+ * The account's products the filters ask for, as a SQL condition: every
  * filter given, and-ed. A category is a READY enrichment's, so it matches
  * only a product enriched for what it has now, as the list reports it.
  */
 const matchingProducts = (
   userId: string,
-  { q, priceMin, priceMax, currency, enrichment, category }: ListProductsQuery,
+  { q, priceMin, priceMax, currency, enrichment, category }: ProductFilters,
 ) => {
   const conditions = [Prisma.sql`"userId" = ${userId}::uuid`];
 
@@ -196,6 +200,43 @@ export class ProductsService {
         page.items.map((product) => this.toView(product)),
       ),
     };
+  }
+
+  /**
+   * Every product of the account the filters match, by sku as the list has
+   * them, in batches of `size`: an export reads a whole catalog without
+   * holding it all (§6.3g). Each batch is read on its own, so a product
+   * imported while an earlier one is being sent appears if its sku is still
+   * ahead, as a list paged through would show it.
+   */
+  async *matchingInBatches(
+    userId: string,
+    filters: ProductFilters,
+    size = EXPORT_BATCH,
+  ): AsyncGenerator<Product[]> {
+    const matching = matchingProducts(userId, filters);
+    let after = Prisma.empty;
+
+    for (;;) {
+      const found = await this.prisma.$queryRaw<{ id: string; sku: string }[]>`
+        SELECT "id", "sku" FROM "Product" WHERE ${matching} ${after}
+        ORDER BY "sku" LIMIT ${size}`;
+
+      if (found.length === 0) {
+        return;
+      }
+
+      yield await this.prisma.product.findMany({
+        where: { id: { in: found.map(({ id }) => id) } },
+        orderBy: { sku: 'asc' },
+      });
+
+      if (found.length < size) {
+        return;
+      }
+
+      after = Prisma.sql`AND "sku" > ${found.at(-1)!.sku}`;
+    }
   }
 
   /**
@@ -563,11 +604,16 @@ export class ProductsService {
    * Postgres refuses to update one row twice in one statement, so duplicates
    * are folded here rather than left to fail the whole batch.
    *
+   * A known sku whose values are already the batch's is left as it is, its
+   * `updatedAt` included: an exported file imported back changes nothing
+   * (§6.3g).
+   *
    * @param client the transaction the import's checkpoint is written in, so
    * the rows and the position they bring the import to commit together (D26).
-   * @returns how many rows the statement inserted or updated.
+   * @returns how many products the store now holds as the batch has them: one
+   * for each sku in it, whether inserted, changed or already so.
    */
-  upsertBatch(
+  async upsertBatch(
     userId: string,
     rows: ProductRow[],
     client: Prisma.TransactionClient = this.prisma,
@@ -582,13 +628,13 @@ export class ProductsService {
     const batch = [...lastRowPerSku.values()];
 
     if (batch.length === 0) {
-      return Promise.resolve(0);
+      return 0;
     }
 
     // One array per column, not a VALUES list: six parameters whatever the
     // batch size, so the statement text never changes and the batch can never
     // reach Postgres's cap on parameters per query.
-    return client.$executeRaw`
+    await client.$executeRaw`
       INSERT INTO "Product"
         ("userId", "sku", "name", "description", "priceCents", "currency", "imageUrl", "updatedAt")
       SELECT ${userId}::uuid, r.sku, r.name, r.description, r.price_cents, r.currency, r.image_url, now()
@@ -611,6 +657,13 @@ export class ProductsService {
         "currency" = EXCLUDED."currency",
         "imageUrl" = EXCLUDED."imageUrl",
         "updatedAt" = EXCLUDED."updatedAt"
+      -- A row left out here is still locked, so the order above still holds.
+      WHERE ("Product"."name", "Product"."description", "Product"."priceCents",
+             "Product"."currency", "Product"."imageUrl")
+        IS DISTINCT FROM (EXCLUDED."name", EXCLUDED."description",
+             EXCLUDED."priceCents", EXCLUDED."currency", EXCLUDED."imageUrl")
     `;
+
+    return batch.length;
   }
 }
