@@ -253,9 +253,16 @@ export class TooManyUnfinishedJobsError extends AppError {
   readonly kind = 'LIMIT_REACHED' as const;
   readonly code = 'TOO_MANY_UNFINISHED_JOBS';
 
-  constructor(type: string, cap: number) {
+  /**
+   * @param typeName the job type as a seller reads it, `CSV import` say: the
+   * dashboard shows this message as it is (#35).
+   * @param max how many of the type the account can have unfinished.
+   */
+  constructor(typeName: string, max: number) {
+    // "Try again", not "send this one": the same refusal answers a submit and
+    // a re-drive, and the dashboard's Retry buttons send nothing new.
     super(
-      `At most ${cap} ${type} jobs can be unfinished at once; send this one when one of them finishes`,
+      `At most ${max} ${typeName} jobs can be unfinished at once; try again when one of them finishes`,
     );
   }
 }

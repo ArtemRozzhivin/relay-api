@@ -3,25 +3,31 @@ import { TooManyUnfinishedJobsError } from '../../common/errors/app-error.js';
 import type { JobType } from '../jobs.schema.js';
 import { UNFINISHED_STATUSES } from '../engine/job-statuses.js';
 
+type UnfinishedCap = {
+  max: number;
+  /** The type as a seller reads it, in the refusal's message (#35). */
+  name: string;
+};
+
 /**
  * How many jobs of a type one account can have queued or running at once
  * (D32): the types whose work costs money, or holds a queue every account
  * shares. `MOCK` and `CHARGE` are bounded by the submit rate alone.
  */
-export const UNFINISHED_CAPS: ReadonlyMap<string, number> = new Map<
+export const UNFINISHED_CAPS: ReadonlyMap<string, UnfinishedCap> = new Map<
   JobType,
-  number
+  UnfinishedCap
 >([
   // Each holds one download of up to 50 MB, and a store imports one catalog
   // at a time.
-  ['import.csv', 3],
+  ['import.csv', { max: 3, name: 'CSV import' }],
   // 2 500 products in flight; a larger catalog sends its next batch as one
   // finishes.
-  ['image.process', 50],
+  ['image.process', { max: 50, name: 'image processing' }],
   // The AI queue runs 20 a minute for every account together, first come
   // first served: ten is half a minute of it, so one account's backlog never
   // holds the others' work back for longer than that.
-  ['ai.enrich', 10],
+  ['ai.enrich', { max: 10, name: 'AI enrichment' }],
 ]);
 
 // The jobs a cap counts. Not a pipeline's batch still holding its place: a
@@ -60,8 +66,8 @@ export const assertUnderCap = async (
     where: { userId, type, ...COUNTED },
   });
 
-  if (unfinished > cap) {
-    throw new TooManyUnfinishedJobsError(type, cap);
+  if (unfinished > cap.max) {
+    throw new TooManyUnfinishedJobsError(cap.name, cap.max);
   }
 };
 
@@ -82,7 +88,9 @@ export const roomLeft = async (
     },
     _count: { _all: true },
   });
-  const room = new Map(UNFINISHED_CAPS);
+  const room = new Map(
+    [...UNFINISHED_CAPS].map(([type, { max }]) => [type, max]),
+  );
 
   for (const { type, _count } of counts) {
     room.set(type, (room.get(type) ?? 0) - _count._all);
