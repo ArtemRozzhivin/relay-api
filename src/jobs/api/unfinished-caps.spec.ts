@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { withinRoom } from './unfinished-caps.js';
+import type { Prisma } from '../../generated/prisma/client.js';
+import { TooManyUnfinishedJobsError } from '../../common/errors/app-error.js';
+import {
+  UNFINISHED_CAPS,
+  assertUnderCap,
+  withinRoom,
+} from './unfinished-caps.js';
 
 const jobs = (...types: string[]) =>
   types.map((type, index) => ({ id: `job-${index}`, type }));
@@ -58,5 +64,45 @@ describe('withinRoom', () => {
     withinRoom(jobs('import.csv', 'import.csv'), room);
 
     expect(room.get('import.csv')).toBe(1);
+  });
+});
+
+describe('assertUnderCap', () => {
+  // A transaction in which the account has this many unfinished jobs of the
+  // type, the one just written included.
+  const holding = (unfinished: number) =>
+    ({
+      job: { count: () => Promise.resolve(unfinished) },
+    }) as unknown as Prisma.TransactionClient;
+
+  it.each([...UNFINISHED_CAPS])(
+    'refuses %s past its cap, named in words',
+    async (type, { max, name }) => {
+      await expect(
+        assertUnderCap(holding(max), 'user', type),
+      ).resolves.toBeUndefined();
+
+      const refusal = await assertUnderCap(
+        holding(max + 1),
+        'user',
+        type,
+      ).catch((error: unknown) => error);
+
+      expect(refusal).toBeInstanceOf(TooManyUnfinishedJobsError);
+      expect((refusal as Error).message).toBe(
+        `At most ${max} ${name} jobs can be unfinished at once; try again when one of them finishes`,
+      );
+
+      // The dashboard shows the message as it is (#35).
+      for (const id of UNFINISHED_CAPS.keys()) {
+        expect((refusal as Error).message).not.toContain(id);
+      }
+    },
+  );
+
+  it('lets any number of a type without a cap through', async () => {
+    await expect(
+      assertUnderCap(holding(1_000), 'user', 'MOCK'),
+    ).resolves.toBeUndefined();
   });
 });
