@@ -73,6 +73,17 @@ describe('the HTTP edge', () => {
       );
     });
 
+    it("lets a browser read the name the export's file is saved under", async () => {
+      const res = await request(server)
+        .get('/health')
+        .set('Origin', ALLOWED)
+        .expect(200);
+
+      expect(res.headers['access-control-expose-headers']).toContain(
+        'Content-Disposition',
+      );
+    });
+
     // socket.io's handshake, before any namespace: the engine answers it on
     // the same server, so it is where its own CORS applies.
     const handshake = (origin: string) =>

@@ -61,7 +61,8 @@ export const configureApp = (app: NestExpressApplication) => {
   app.use(helmet());
   app.enableCors({
     origin: origins,
-    exposedHeaders: ['X-Request-Id', 'Retry-After'],
+    // Content-Disposition: the name the export's file is saved under.
+    exposedHeaders: ['X-Request-Id', 'Retry-After', 'Content-Disposition'],
   });
   app.useBodyParser('json', { limit: JSON_BODY_LIMIT });
 

@@ -14,6 +14,21 @@ const MAX_RECORD_BYTES = 64 * 1024;
 // without bound. A store export has dozens of columns, not a thousand.
 const MAX_FIELDS = 1000;
 
+// What csv-stringify's `escape_formulas` puts a ' before (csv-stringify 6.9,
+// lib/api/index.js): a cell's first character that would make a spreadsheet
+// read it as a formula, the full-width forms included.
+const ESCAPED_FORMULA = /^'(?=[-=+@\t\r\uFF0B\uFF0D\uFF1D\uFF20])/;
+
+/**
+ * Takes off the ' an export put before a cell a spreadsheet would read as a
+ * formula, so an exported file imports back as the products it was made
+ * from (§6.3g). Only that one escape: a ' before anything else is the
+ * seller's own. A seller who means a leading ' before one of those
+ * characters loses it.
+ */
+export const unescapeFormula = (field: string) =>
+  field.replace(ESCAPED_FORMULA, '');
+
 /** One row of an import file, keyed by its columns, and the line it ends on. */
 export interface ParsedRecord {
   record: Record<string, string>;
@@ -39,7 +54,7 @@ export const parseFile = () =>
         );
       }
 
-      return field;
+      return unescapeFormula(field);
     },
     info: true,
     bom: true,
