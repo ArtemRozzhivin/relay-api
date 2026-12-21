@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   JOB_TYPES,
   bulkRedriveSchema,
+  deadLetterCountsSchema,
   listDeadLettersSchema,
   listJobsSchema,
   mockPayloadSchema,
@@ -339,5 +340,51 @@ describe('listDeadLettersSchema', () => {
     });
 
     expect(listDeadLettersSchema.safeParse({ cursor }).success).toBe(false);
+  });
+});
+
+describe('deadLetterCountsSchema', () => {
+  it('accepts no filter at all, as the list does', () => {
+    expect(deadLetterCountsSchema.parse({})).toEqual({});
+  });
+
+  it("reads the list's filter, less its error code", () => {
+    expect(
+      deadLetterCountsSchema.parse({
+        type: 'MOCK',
+        deadLetteredFrom: '2026-11-18T04:00:00+02:00',
+        deadLetteredTo: '2026-11-18T03:00:00Z',
+      }),
+    ).toEqual({
+      type: 'MOCK',
+      deadLetteredFrom: new Date('2026-11-18T02:00:00Z'),
+      deadLetteredTo: new Date('2026-11-18T03:00:00Z'),
+    });
+  });
+
+  it.each([
+    // The answer is already split by code.
+    ['an error code', { errorCode: 'TERMINAL_FAILURE' }],
+    [
+      'a window that ends before it starts',
+      {
+        deadLetteredFrom: '2026-11-18T03:00:00Z',
+        deadLetteredTo: '2026-11-18T02:00:00Z',
+      },
+    ],
+    [
+      'a window that ends as it starts',
+      {
+        deadLetteredFrom: '2026-11-18T02:00:00Z',
+        deadLetteredTo: '2026-11-18T02:00:00Z',
+      },
+    ],
+    ['a time without a timezone', { deadLetteredTo: '2026-11-18T02:00:00' }],
+    ['a type no job has', { type: 'export.csv' }],
+    ['a page size', { limit: '10' }],
+    ['a cursor', { cursor: 'abc' }],
+    ['a re-drive option', { dryRun: 'true' }],
+  ])('refuses %s', (_label, query) => {
+    expect(deadLetterCountsSchema.safeParse(query).success).toBe(false);
   });
 });

@@ -18,12 +18,14 @@ import type { AuthenticatedUser } from '../../auth/auth.types.js';
 import { RateLimit } from '../../common/rate-limit/rate-limit.js';
 import {
   bulkRedriveSchema,
+  deadLetterCountsSchema,
   jobIdSchema,
   listDeadLettersSchema,
   listJobsSchema,
   redriveQuerySchema,
   submitJobSchema,
   type BulkRedriveInput,
+  type DeadLetterCountsQuery,
   type ListDeadLettersQuery,
   type ListJobsQuery,
   type RedriveQuery,
@@ -34,6 +36,7 @@ import { ApiOperation, ApiTags } from '@nestjs/swagger';
 import { HttpStatus } from '@nestjs/common';
 import { ApiData, ApiIdempotencyKey } from '../../docs/openapi-schemas.js';
 import {
+  deadLetterCountsView,
   jobPage,
   jobView,
   redrivenView,
@@ -165,6 +168,26 @@ export class JobsController {
     const page = await this.jobs.findDeadLetters(user.id, query);
 
     return { ...page, items: page.items.map(toJobView) };
+  }
+
+  @ApiOperation({
+    summary: 'How many dead letters a filter matches, by error code',
+    description:
+      "Counts what `GET /jobs/dead-letters` lists under the same filter, without `POST /jobs/retry`'s dry run and its 10 a minute",
+  })
+  @ApiData(
+    HttpStatus.OK,
+    deadLetterCountsView,
+    'The counts, and an instant to send as deadLetteredTo',
+  )
+  // A read, so the baseline limit, as the list has: a page that counts on
+  // every visit must not spend what re-driving needs.
+  @Get('dead-letters/counts')
+  countDeadLetters(
+    @CurrentUser() user: AuthenticatedUser,
+    @Query({ schema: deadLetterCountsSchema }) filter: DeadLetterCountsQuery,
+  ) {
+    return this.jobs.countDeadLetters(user.id, filter);
   }
 
   @ApiOperation({ summary: 'A job: its status, progress and result' })

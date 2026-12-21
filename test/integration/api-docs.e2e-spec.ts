@@ -15,6 +15,7 @@ import {
 import { uploadSlipView } from '../../src/uploads/uploads.responses.js';
 import { productPage } from '../../src/products/products.responses.js';
 import {
+  deadLetterCountsView,
   jobPage,
   jobView,
   pipelineView,
@@ -106,6 +107,7 @@ describe('the API reference', () => {
         '/jobs',
         '/jobs/{id}',
         '/jobs/dead-letters',
+        '/jobs/dead-letters/counts',
         '/pipelines',
         '/pipelines/{id}',
         '/products',
@@ -124,6 +126,9 @@ describe('the API reference', () => {
     expect(document.paths['/jobs']!.post!.security).toEqual(either);
     expect(document.paths['/products']!.get!.security).toEqual(either);
     expect(document.paths['/products/export']!.get!.security).toEqual(either);
+    expect(document.paths['/jobs/dead-letters/counts']!.get!.security).toEqual(
+      either,
+    );
     expect(document.paths['/api-keys']!.post!.security).toEqual([
       { session: [] },
     ]);
@@ -167,6 +172,19 @@ describe('the API reference', () => {
       'priceMin',
       'q',
     ]);
+  });
+
+  // The same filters as the list it sits above, but for the error code its
+  // answer is split by.
+  it("takes the dead-letter list's filters for its counts, less the error code", () => {
+    const counted = document.paths['/jobs/dead-letters/counts']!.get!;
+
+    expect(
+      counted
+        .parameters!.filter((parameter) => parameter.in === 'query')
+        .map(({ name }) => name)
+        .sort(),
+    ).toEqual(['deadLetteredFrom', 'deadLetteredTo', 'type']);
   });
 
   it('gives every operation an answer for success and one for failure', () => {
@@ -307,6 +325,15 @@ describe('the API reference', () => {
       jobPage,
       (await request(server).get('/jobs/dead-letters').set(auth).expect(200))
         .body,
+    );
+    answers(
+      deadLetterCountsView,
+      (
+        await request(server)
+          .get('/jobs/dead-letters/counts')
+          .set(auth)
+          .expect(200)
+      ).body,
     );
     answers(
       redrivenView,

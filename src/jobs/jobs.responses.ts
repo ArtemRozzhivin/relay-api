@@ -2,6 +2,10 @@ import { z } from 'zod';
 import { JobStatus, PipelineStatus } from '../generated/prisma/enums.js';
 import { count, instant, page } from '../docs/openapi-schemas.js';
 import { JOB_TYPES } from './jobs.schema.js';
+import {
+  DEAD_LETTER_CODES,
+  type DeadLetterCode,
+} from './engine/job-error-codes.js';
 
 export const jobView = z
   .object({
@@ -61,6 +65,27 @@ export const jobPage = page(jobView);
 
 export const redrivenView = z
   .object({ redriven: count, remaining: count })
+  .strict();
+
+export const deadLetterCountsView = z
+  .object({
+    total: count.describe(
+      'Every dead letter the filter matches, as GET /jobs/dead-letters lists them',
+    ),
+    // Named one by one, not a record, so a generated client has a field per
+    // code rather than an index it has to guess the keys of.
+    byErrorCode: z
+      .object(
+        Object.fromEntries(DEAD_LETTER_CODES.map((code) => [code, count])) as {
+          [code in DeadLetterCode]: typeof count;
+        },
+      )
+      .strict()
+      .describe('The same, by `error.code`; 0 for a code none died with'),
+    settledBefore: instant.describe(
+      "Every dead letter that died before this instant, by the server's clock, has committed. Send it as `deadLetteredTo` to name a set that no late commit can join: a dry run of POST /jobs/retry then counts what the loop after it works through",
+    ),
+  })
   .strict();
 
 export const reportLinkView = z

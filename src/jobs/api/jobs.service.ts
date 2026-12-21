@@ -11,7 +11,14 @@ import {
 } from '../../common/errors/app-error.js';
 import { StorageService } from '../../storage/storage.service.js';
 import { errorReportKey, isOwnUpload } from '../../storage/object-keys.js';
-import { JobTransitionService } from '../engine/job-transition.service.js';
+import {
+  FINISH_TRANSACTION,
+  JobTransitionService,
+} from '../engine/job-transition.service.js';
+import {
+  DEAD_LETTER_CODES,
+  type DeadLetterCode,
+} from '../engine/job-error-codes.js';
 import { JobEventsPublisher } from '../events/job-events.publisher.js';
 import { Prisma } from '../../generated/prisma/client.js';
 import { messageId, outboxEntry } from '../delivery/job-queue.js';
@@ -19,6 +26,7 @@ import { JobQueues } from '../delivery/job-queues.js';
 import { JobPublisher } from '../delivery/job-publisher.js';
 import type {
   BulkRedriveInput,
+  DeadLetterCountsQuery,
   DeadLetterFilter,
   ListDeadLettersQuery,
   ListJobsQuery,
@@ -41,9 +49,16 @@ import { isUniqueViolation } from '../../prisma/unique-violation.js';
 // leaks from a browser history is dead within minutes.
 const REPORT_LINK_SECONDS = 300;
 
-// The caller's dead letters matching a filter, for the list and the bulk
-// re-drive alike. Every filter is optional on its own; the re-drive's schema
-// requires at least one.
+// How long after the time it carries a dead letter can still commit: a
+// finish's wait for a connection and its run (FINISH_TRANSACTION), and a
+// second more for the commit's own round trip and a timer that fires late.
+// That second is allowance, not a measurement.
+const SETTLE_MS =
+  FINISH_TRANSACTION.maxWait + FINISH_TRANSACTION.timeout + 1000;
+
+// The caller's dead letters matching a filter, for the list, the counts and
+// the bulk re-drive alike. Every filter is optional on its own; the
+// re-drive's schema requires at least one.
 const deadLettersMatching = (
   userId: string,
   filter: DeadLetterFilter,
@@ -330,6 +345,42 @@ export class JobsService {
   }
 
   /**
+   * Counts the caller's dead letters matching a filter, all of them and by
+   * error code, each as `GET /jobs/dead-letters` would list them under the
+   * same filter. Every code is in the answer, 0 when none died with it.
+   *
+   * @returns the counts, and `settledBefore`: an instant, by this server's
+   * clock, such that every dead letter stamped before it has committed. Sent
+   * as `deadLetteredTo`, it names a set nothing still to commit can join, so
+   * a dry run's count is what the re-drive loop after it works through (D39).
+   */
+  async countDeadLetters(userId: string, filter: DeadLetterCountsQuery) {
+    const settledBefore = new Date(Date.now() - SETTLE_MS);
+    const [total, ...byCode] = await this.prisma.$transaction(
+      [
+        this.prisma.job.count({ where: deadLettersMatching(userId, filter) }),
+        ...DEAD_LETTER_CODES.map((errorCode) =>
+          this.prisma.job.count({
+            where: deadLettersMatching(userId, { ...filter, errorCode }),
+          }),
+        ),
+      ],
+      // One snapshot for all four. Under the default each count sees what
+      // had committed when it ran, so a job dying between two of them would
+      // leave the total disagreeing with the codes.
+      { isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead },
+    );
+
+    return {
+      total,
+      byErrorCode: Object.fromEntries(
+        DEAD_LETTER_CODES.map((code, index) => [code, byCode[index]]),
+      ) as Record<DeadLetterCode, number>,
+      settledBefore,
+    };
+  }
+
+  /**
    * Asks for a job to stop.
    *
    * @returns the job as it stands after the request: `CANCELLED` if it had not
@@ -506,7 +557,8 @@ export class JobsService {
    *
    * A scroll is not a snapshot: a job is stamped dead before its write
    * commits, and can land behind a cursor already past it. To page through a
-   * fixed set, set `deadLetteredTo` a few seconds in the past.
+   * fixed set, set `deadLetteredTo` a few seconds in the past, or to the
+   * `settledBefore` the counts answer.
    */
   async findDeadLetters(
     userId: string,

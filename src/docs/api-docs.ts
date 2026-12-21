@@ -76,8 +76,9 @@ row for a new one past that as invalid, with why, and imports the rest.
 
 Lists are paged by cursor: pass the \`nextCursor\` a page returns as \`?cursor=\`, until it is
 \`null\`. Jobs and pipelines come newest first, products by \`sku\`, and dead letters in the
-order they died, oldest first. The whole catalog also comes as one CSV file from
-\`GET /products/export\`, under the list's filters, and imports back as it is.
+order they died, oldest first; \`GET /jobs/dead-letters/counts\` counts them by error code without
+paging. The whole catalog also comes as one CSV file from \`GET /products/export\`, under the
+list's filters, and imports back as it is.
 `.trim();
 
 /**
