@@ -111,12 +111,21 @@ describe('per-account caps', () => {
     payload: { key },
   });
 
-  const expectCapped = (res: request.Response) => {
+  const expectCapped = (res: request.Response, message?: string) => {
     expect(res.status).toBe(429);
     expect(res.body.error.code).toBe('TOO_MANY_UNFINISHED_JOBS');
     // Nothing here knows when one of the account's jobs will finish.
     expect(res.headers['retry-after']).toBeUndefined();
+
+    if (message !== undefined) {
+      expect(res.body.error.message).toBe(message);
+    }
   };
+
+  // The dashboard shows this message as it is (#35): the type in a seller's
+  // words, and a second half that fits a re-drive as well as a submit.
+  const refusal = (max: number, typeName: string) =>
+    `At most ${max} ${typeName} jobs can be unfinished at once; try again when one of them finishes`;
 
   const unfinishedRow = (userId: string, type: string) => ({
     userId,
@@ -135,7 +144,10 @@ describe('per-account caps', () => {
         await submit(token, importOf(key)).expect(202);
       }
 
-      expectCapped(await submit(token, importOf(key)));
+      expectCapped(
+        await submit(token, importOf(key)),
+        refusal(IMPORTS, 'CSV import'),
+      );
       expect(await unfinished(userId, 'import.csv')).toBe(IMPORTS);
     });
 
@@ -219,6 +231,7 @@ describe('per-account caps', () => {
           type: 'image.process',
           payload: { skus: ['A-1'] },
         }),
+        refusal(IMAGE_BATCHES, 'image processing'),
       );
     });
 
@@ -228,6 +241,7 @@ describe('per-account caps', () => {
 
       expectCapped(
         await submit(token, { type: 'ai.enrich', payload: { skus: ['A-1'] } }),
+        refusal(AI_BATCHES, 'AI enrichment'),
       );
     });
 
@@ -304,7 +318,7 @@ describe('per-account caps', () => {
           .set('Authorization', `Bearer ${token}`);
 
       await redrive(first!.id).expect(202);
-      expectCapped(await redrive(second!.id));
+      expectCapped(await redrive(second!.id), refusal(IMPORTS, 'CSV import'));
       expect(await statusOf(second!.id)).toBe('DEAD_LETTERED');
     });
 

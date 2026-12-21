@@ -150,6 +150,9 @@ describe('pipelines over HTTP', () => {
     const { body } = await start(token, { key }).expect(429);
 
     expect(body.error.code).toBe('TOO_MANY_UNFINISHED_JOBS');
+    expect(body.error.message).toBe(
+      'At most 3 CSV import jobs can be unfinished at once; try again when one of them finishes',
+    );
     expect(await pipelinesOf(userId)).toBe(0);
   });
 
