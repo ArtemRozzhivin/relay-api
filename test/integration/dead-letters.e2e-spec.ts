@@ -8,7 +8,7 @@ import { PrismaService } from '../../src/prisma/prisma.service.js';
 import type { JobStatus } from '../../src/generated/prisma/enums.js';
 import type { DeadLetterCode } from '../../src/jobs/engine/job-error-codes.js';
 import { startApp, trackedAccounts } from '../support/http.js';
-import { seedJob } from '../support/db.js';
+import { putOnPlan, seedJob } from '../support/db.js';
 
 // The list is read to decide what to re-drive, so it has to show what a
 // re-drive with the same filter would take, in the order it would take it.
@@ -348,5 +348,250 @@ describe('GET /jobs/dead-letters', () => {
 
   it('refuses a caller with no token', async () => {
     await request(server).get('/jobs/dead-letters').expect(401);
+  });
+
+  // The counts sit above the list, as tabs and a Retry all button: each has
+  // to be the number of rows the list shows under the same filter.
+  describe('counts', () => {
+    const counts = (auth: string, query = '') =>
+      request(server)
+        .get(`/jobs/dead-letters/counts${query}`)
+        .set('Authorization', `Bearer ${auth}`);
+
+    // Every page the list gives under a filter, counted.
+    const listedUnder = async (
+      token: string,
+      filter: Record<string, string>,
+    ) => {
+      let listed = 0;
+      let pages = 0;
+      let cursor: string | null = null;
+
+      do {
+        const query = new URLSearchParams({ ...filter, limit: '100' });
+
+        if (cursor) {
+          query.set('cursor', cursor);
+        }
+
+        const { status, body } = await list(token, `?${query}`);
+
+        expect(status).toBe(200);
+        listed += body.data.items.length;
+        cursor = body.data.nextCursor;
+        pages += 1;
+      } while (cursor && pages < 20);
+
+      expect(cursor, 'the cursor never reached the end').toBeNull();
+
+      return listed;
+    };
+
+    const CODES: DeadLetterCode[] = [
+      'TERMINAL_FAILURE',
+      'ATTEMPTS_EXHAUSTED',
+      'DELIVERY_ABANDONED',
+    ];
+
+    it("counts only the caller's own dead letters, naming every code", async () => {
+      const { token, userId } = await tenant('count-own');
+
+      await job(userId, { code: 'TERMINAL_FAILURE' });
+      await job(userId);
+      await job(userId);
+      await job(userId, { status: 'QUEUED', finishedAt: null });
+      await job(userId, { status: 'RUNNING', finishedAt: null });
+      await job(userId, { status: 'SUCCEEDED' });
+      await job(userId, { status: 'CANCELLED' });
+
+      const other = await tenant('count-own-other');
+
+      await job(other.userId, { code: 'DELIVERY_ABANDONED' });
+
+      const { status, body } = await counts(token);
+
+      expect(status).toBe(200);
+      expect(body.success).toBe(true);
+      expect(body.data).toEqual({
+        total: 3,
+        byErrorCode: {
+          TERMINAL_FAILURE: 1,
+          ATTEMPTS_EXHAUSTED: 2,
+          DELIVERY_ABANDONED: 0,
+        },
+        settledBefore: expect.any(String),
+      });
+    });
+
+    it('answers every code with 0 for an account with no dead letters', async () => {
+      const { token } = await tenant('count-none');
+
+      const { body } = await counts(token).expect(200);
+
+      expect(body.data).toMatchObject({
+        total: 0,
+        byErrorCode: {
+          TERMINAL_FAILURE: 0,
+          ATTEMPTS_EXHAUSTED: 0,
+          DELIVERY_ABANDONED: 0,
+        },
+      });
+    });
+
+    // Around a window's two edges, both types, every code: each count, under
+    // each filter, against the rows the list gives for it.
+    it('counts what the list shows under every filter', async () => {
+      const { token, userId } = await tenant('count-filters');
+      const rows = [
+        ['01:59:59.999', 'MOCK', 'TERMINAL_FAILURE'],
+        ['02:00:00', 'MOCK', 'ATTEMPTS_EXHAUSTED'],
+        ['02:00:00', 'CHARGE', 'DELIVERY_ABANDONED'],
+        ['02:30:00', 'CHARGE', 'ATTEMPTS_EXHAUSTED'],
+        ['03:00:00', 'MOCK', 'ATTEMPTS_EXHAUSTED'],
+        ['04:00:00', 'CHARGE', 'TERMINAL_FAILURE'],
+      ] as const;
+
+      for (const [time, type, code] of rows) {
+        await job(userId, { type, code, finishedAt: died(time) });
+      }
+
+      const from = '2026-11-18T02:00:00Z';
+      const to = '2026-11-18T03:00:00Z';
+      const filters: Record<string, string>[] = [
+        {},
+        { type: 'MOCK' },
+        { type: 'CHARGE' },
+        { type: 'import.csv' },
+        { deadLetteredFrom: from },
+        { deadLetteredTo: to },
+        { deadLetteredFrom: from, deadLetteredTo: to },
+        { type: 'CHARGE', deadLetteredFrom: from, deadLetteredTo: to },
+      ];
+
+      for (const filter of filters) {
+        const { status, body } = await counts(
+          token,
+          `?${new URLSearchParams(filter)}`,
+        );
+        const label = JSON.stringify(filter);
+
+        expect(status, label).toBe(200);
+        expect(body.data.total, label).toBe(await listedUnder(token, filter));
+
+        for (const errorCode of CODES) {
+          expect(
+            body.data.byErrorCode[errorCode],
+            `${label} ${errorCode}`,
+          ).toBe(await listedUnder(token, { ...filter, errorCode }));
+        }
+      }
+
+      // Not every count 0, which would agree with the list as well.
+      const window = await counts(
+        token,
+        `?deadLetteredFrom=${from}&deadLetteredTo=${to}`,
+      );
+
+      expect(window.body.data).toMatchObject({
+        total: 3,
+        byErrorCode: {
+          TERMINAL_FAILURE: 0,
+          ATTEMPTS_EXHAUSTED: 2,
+          DELIVERY_ABANDONED: 1,
+        },
+      });
+    });
+
+    // A dead letter is stamped before its write commits, so the set "died
+    // before now" can still grow. settledBefore is far enough back that it
+    // cannot, and is taken by the list and the re-drive as it comes.
+    it('names an instant 8 s back, which the list and a dry run take as deadLetteredTo', async () => {
+      const { token, userId } = await tenant('count-settled');
+      const before = Date.now();
+      const { body } = await counts(token).expect(200);
+      const after = Date.now();
+      const settledBefore = body.data.settledBefore as string;
+
+      expect(new Date(settledBefore).toISOString()).toBe(settledBefore);
+      expect(Date.parse(settledBefore)).toBeGreaterThanOrEqual(before - 8000);
+      expect(Date.parse(settledBefore)).toBeLessThanOrEqual(after - 8000);
+
+      const settled = await job(userId, {
+        finishedAt: new Date(before - 20_000),
+      });
+
+      await job(userId, { finishedAt: new Date() });
+
+      const window = new URLSearchParams({ deadLetteredTo: settledBefore });
+
+      expect((await counts(token)).body.data.total).toBe(2);
+      expect(idsOn((await list(token, `?${window}`).expect(200)).body)).toEqual(
+        [settled],
+      );
+
+      const dryRun = await request(server)
+        .post('/jobs/retry')
+        .set('Authorization', `Bearer ${token}`)
+        .send({ deadLetteredTo: settledBefore, dryRun: true })
+        .expect(202);
+
+      expect(dryRun.body.data).toEqual({ redriven: 0, remaining: 1 });
+    });
+
+    it.each([
+      // Every code is in the answer already.
+      ['an error code', 'errorCode=TERMINAL_FAILURE'],
+      [
+        'a window that ends before it starts',
+        'deadLetteredFrom=2026-11-18T03:00:00Z&deadLetteredTo=2026-11-18T02:00:00Z',
+      ],
+      ['a time without a timezone', 'deadLetteredTo=2026-11-18T02:00:00'],
+      // The + arrives as a space.
+      [
+        'an offset whose + is not encoded',
+        'deadLetteredFrom=2026-11-18T04:00:00+02:00',
+      ],
+      ['a type no job has', 'type=export.csv'],
+      ["the list's page size", 'limit=10'],
+      ["the list's cursor", 'cursor=abc'],
+      ['a re-drive option', 'dryRun=true'],
+    ])('refuses %s with a 400', async (_label, query) => {
+      const { token } = await tenant('count-bad-query');
+
+      const { body } = await counts(token, `?${query}`).expect(400);
+
+      expect(body.success).toBe(false);
+      expect(body.error.code).toBe('VALIDATION_FAILED');
+    });
+
+    it('refuses a caller with no token', async () => {
+      const { body } = await request(server)
+        .get('/jobs/dead-letters/counts')
+        .expect(401);
+
+      expect(body.success).toBe(false);
+    });
+
+    it('takes a read key, and not a key that may only write', async () => {
+      const { token, userId } = await tenant('count-keys');
+
+      // Free holds one key; this needs two.
+      await putOnPlan(prisma, userId, 'PRO');
+      await job(userId);
+
+      const keyWith = async (scopes: string[]) =>
+        (
+          await request(server)
+            .post('/api-keys')
+            .set('Authorization', `Bearer ${token}`)
+            .send({ name: scopes.join(' '), scopes })
+            .expect(201)
+        ).body.data.key as string;
+
+      const read = await counts(await keyWith(['read'])).expect(200);
+
+      expect(read.body.data.total).toBe(1);
+      await counts(await keyWith(['write'])).expect(403);
+    });
   });
 });

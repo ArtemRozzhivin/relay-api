@@ -67,6 +67,16 @@ const INSERT_CHUNK = 1000;
 // of 5 s.
 const FAN_OUT_TIMEOUT_MS = 60_000;
 
+/**
+ * The transaction a finish runs in when the caller's is not one: Prisma's
+ * defaults, written out because they bound how long after its `finishedAt` a
+ * finish can commit. The time is stamped before the transaction even has a
+ * connection, so it may wait `maxWait` for one, then run for `timeout` before
+ * Prisma rolls it back. `GET /jobs/dead-letters/counts` reads both for
+ * `settledBefore` (D39).
+ */
+export const FINISH_TRANSACTION = { maxWait: 2000, timeout: 5000 } as const;
+
 interface FanningOut {
   userId: string;
   correlationId: string;
@@ -115,7 +125,7 @@ export class JobTransitionService {
 
     return options.client
       ? finish(options.client)
-      : this.prisma.$transaction(finish);
+      : this.prisma.$transaction(finish, FINISH_TRANSACTION);
   }
 
   // A job's first finish takes its place off its pipeline's counter, in the

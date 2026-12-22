@@ -234,6 +234,15 @@ export const listDeadLettersSchema = deadLetterFilter
 
 export type ListDeadLettersQuery = z.infer<typeof listDeadLettersSchema>;
 
+// The list's filter without its error code: the answer is split by code, so
+// one in the query would only zero the others.
+export const deadLetterCountsSchema = deadLetterFilter
+  .omit({ errorCode: true })
+  .strict()
+  .refine(windowInOrder, WINDOW_OUT_OF_ORDER);
+
+export type DeadLetterCountsQuery = z.infer<typeof deadLetterCountsSchema>;
+
 export const bulkRedriveSchema = deadLetterFilter
   .extend({
     // Bounded per call, so no single transaction holds thousands of row locks
