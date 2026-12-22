@@ -161,6 +161,37 @@ describe('rate limits', () => {
     expect((await get('/ready')).status).toBe(200);
   });
 
+  // The dashboard counts dead letters on every visit to its Failed jobs
+  // page. A read, so the baseline, as the list has: counting must leave the
+  // re-drive its ten a minute for re-driving.
+  it("counts dead letters at the baseline, apart from the re-drive's ten", async () => {
+    const token = await register('counts');
+    const from = newAddress();
+    const send = (sent: request.Test) =>
+      sent
+        .set('Authorization', `Bearer ${token}`)
+        .set('X-Forwarded-For', from)
+        .set('Origin', ALLOWED);
+    const count = () => send(request(server).get('/jobs/dead-letters/counts'));
+    const dryRun = () =>
+      send(request(server).post('/jobs/retry')).send({
+        type: 'MOCK',
+        dryRun: true,
+      });
+
+    for (let i = 0; i < 300; i++) {
+      expect((await count()).status).toBe(200);
+    }
+
+    expectRefused(await count(), 60);
+
+    for (let i = 0; i < 10; i++) {
+      expect((await dryRun()).status).toBe(202);
+    }
+
+    expectRefused(await dryRun(), 60);
+  });
+
   it('counts the refusals by route in the metrics', async () => {
     const registry = app.get(Registry);
     const refused = async () =>
