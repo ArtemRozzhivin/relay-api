@@ -43,6 +43,10 @@ x-app-env: &app-env
   # The fake unless .env says claude (D33), which then needs the worker's
   # ANTHROPIC_API_KEY and AI_DAILY_BUDGET_USD: it refuses to start without.
   LLM_PROVIDER: ${LLM_PROVIDER:-fake}
+  # Which Claude model, when LLM_PROVIDER is claude. Passed on explicitly:
+  # a variable compose does not name never reaches the container, whatever
+  # .env says.
+  LLM_MODEL: ${LLM_MODEL:-claude-sonnet-5-5}
   # Billing (BILLING_SPEC B8). Empty until the server's .env has a Stripe
   # test-mode key: billing is then off, and an account keeps the plan last
   # synced, Free if it never subscribed.
